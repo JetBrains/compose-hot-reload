@@ -24,17 +24,18 @@ import kotlin.io.path.absolutePathString
 /*
  * The devtools of an Android session.
  *
- * On desktop, the application launches the devtools, which host the session's orchestration. On Android, the
+ * On desktop, the application launches the devtools, which hosts the session's orchestration. On Android, the
  * run task ('ComposeHotAndroidRunTask') hosts it, and launches the devtools (headless) as a client once the
- * IDE awaits the session. The devtools then answer the IDE's 'RecompileRequest's by building the session's
- * reload task ('GradleRecompiler'), and publish the 'ReloadState': just like for desktop applications.
+ * IDE awaits the session, or always in '--auto' mode. The devtools then answers the IDE's 'RecompileRequest's
+ * by building the session's reload task ('GradleRecompiler'), hosts the continuous recompiler in '--auto'
+ * mode, and publishes the 'ReloadState'.
  */
 
 internal const val HOT_ANDROID_DEVTOOLS_MAIN_CLASS = "org.jetbrains.compose.devtools.Main"
 
 /**
  * The devtools properties known when configuring the run task: the reload build, configured like the one of
- * the desktop devtools (see 'ComposeHotReloadArguments'). There is no auto-reload mode on Android so far.
+ * the desktop devtools (see 'ComposeHotReloadArguments').
  */
 internal fun Project.hotAndroidDevToolsProperties(reloadTaskName: String): Map<String, String> = mapOf(
     HotReloadProperty.DevToolsEnabled.key to "true",
@@ -43,7 +44,6 @@ internal fun Project.hotAndroidDevToolsProperties(reloadTaskName: String): Map<S
     HotReloadProperty.GradleBuildRoot.key to rootDir.absolutePath,
     HotReloadProperty.GradleBuildProject.key to path,
     HotReloadProperty.GradleBuildTask.key to reloadTaskName,
-    HotReloadProperty.GradleBuildContinuous.key to "false",
     HotReloadProperty.GradleWarmupEnabled.key to composeReloadGradleWarmupEnabled.toString(),
     HotReloadProperty.GradleBuildOptimize.key to composeReloadGradleBuildOptimize.toString(),
     HotReloadProperty.GradleBuildOptimizeUnsafe.key to composeReloadGradleBuildOptimizeUnsafe.toString(),
@@ -56,21 +56,25 @@ internal fun Project.hotAndroidDevToolsProperties(reloadTaskName: String): Map<S
  * The devtools properties only known once the session runs.
  *
  * @param orchestrationPort the session's orchestration server, which the devtools connects to as a client
- * @param pidFile the session's pid file, owned by the Gradle process running the session (the devtools' parent)
+ * @param pidFile the session's pid file, owned by the Gradle process running the session (the parent of the devtools)
+ * @param isContinuous whether the devtools hosts a continuous recompiler watching the sources ('--auto');
+ * when `false` it only answers explicit recompile requests.
  */
 internal fun hotAndroidDevToolsSessionProperties(
     orchestrationPort: Int,
     pidFile: Path,
     javaHome: Path,
+    isContinuous: Boolean,
 ): Map<String, String> = mapOf(
     HotReloadProperty.OrchestrationPort.key to orchestrationPort.toString(),
     HotReloadProperty.ParentPid.key to ProcessHandle.current().pid().toString(),
     HotReloadProperty.PidFile.key to pidFile.absolutePathString(),
     HotReloadProperty.GradleJavaHome.key to javaHome.absolutePathString(),
+    HotReloadProperty.GradleBuildContinuous.key to isContinuous.toString(),
 )
 
 /**
- * The command launching the devtools, as the desktop application launches them (see the agent's 'devTools.kt').
+ * The command launching the devtools, as the desktop application launches it (see the agent's 'devTools.kt').
  * TODO: extract to common code.
  */
 internal fun hotAndroidDevToolsCommand(
@@ -90,7 +94,7 @@ internal fun hotAndroidDevToolsCommand(
 }
 
 /**
- * The running devtools of a session; their output goes to the [logFile].
+ * The running devtools of a session; its output goes to the [logFile].
  */
 internal class HotAndroidDevTools private constructor(
     private val process: Process,
@@ -99,8 +103,8 @@ internal class HotAndroidDevTools private constructor(
     private val isStopping = AtomicBoolean(false)
 
     /**
-     * Stops the devtools: they exit on their own once the session's orchestration server closed.
-     * Otherwise, they are destroyed (their shutdown hooks stop a running reload build).
+     * Stops the devtools: it exits on its own once the session's orchestration server closed.
+     * Otherwise, it is destroyed (its shutdown hooks stop a running reload build).
      */
     fun stop() {
         isStopping.set(true)

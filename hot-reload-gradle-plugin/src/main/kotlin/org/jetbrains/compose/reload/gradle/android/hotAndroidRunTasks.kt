@@ -18,33 +18,39 @@ import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.UntrackedTask
+import org.gradle.api.tasks.options.Option
 import org.gradle.initialization.BuildCancellationToken
 import org.gradle.kotlin.dsl.property
 import org.jetbrains.compose.reload.InternalHotReloadApi
 import org.jetbrains.compose.reload.core.HOT_RELOAD_VERSION
 import org.jetbrains.compose.reload.core.HotReloadProperty
 import org.jetbrains.compose.reload.core.JavaHome
+import org.jetbrains.compose.reload.core.Logger
 import org.jetbrains.compose.reload.core.PidFileInfo
 import org.jetbrains.compose.reload.core.deleteMyPidFileIfExists
 import org.jetbrains.compose.reload.core.getBlocking
 import org.jetbrains.compose.reload.core.getOrThrow
 import org.jetbrains.compose.reload.core.invokeOnFinish
 import org.jetbrains.compose.reload.core.invokeOnValue
+import org.jetbrains.compose.reload.core.launchTask
 import org.jetbrains.compose.reload.core.withType
 import org.jetbrains.compose.reload.core.writePidFile
 import org.jetbrains.compose.reload.gradle.ComposeHotReloadRunTask
 import org.jetbrains.compose.reload.gradle.Future
 import org.jetbrains.compose.reload.gradle.composeReloadDevToolsEnabled
-import org.jetbrains.compose.reload.gradle.composeReloadIdeaComposeHotReload
+import org.jetbrains.compose.reload.gradle.composeReloadGradleBuildContinuous
 import org.jetbrains.compose.reload.gradle.desktop.composeHotReloadDevToolsConfiguration
 import org.jetbrains.compose.reload.gradle.forAllAndroidCompilations
 import org.jetbrains.compose.reload.gradle.future
+import org.jetbrains.compose.reload.gradle.ideIsRecompileContinuousMode
 import org.jetbrains.compose.reload.gradle.orchestrationListenerPortEnvironmentVariables
 import org.jetbrains.compose.reload.gradle.orchestrationListenerPortSystemProperties
 import org.jetbrains.compose.reload.gradle.pidFile
+import org.jetbrains.compose.reload.gradle.projectFuture
 import org.jetbrains.compose.reload.gradle.runBuildDirectory
 import org.jetbrains.compose.reload.gradle.runBuildFile
-import org.jetbrains.compose.reload.gradle.projectFuture
+import org.jetbrains.compose.reload.orchestration.OrchestrationLoggerState
+import org.jetbrains.compose.reload.orchestration.OrchestrationMessage.LogMessage
 import org.jetbrains.compose.reload.orchestration.OrchestrationMessage.ShutdownRequest
 import org.jetbrains.compose.reload.orchestration.connectOrchestrationListeners
 import org.jetbrains.compose.reload.orchestration.startOrchestrationServer
@@ -56,22 +62,30 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.createParentDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.writeLines
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Runs an Android application on a device/emulator in hot reload mode
  * while the orchestration server runs on the **host**. The task therefore:
  *  1. starts a host orchestration server and records its port in the compilation's pid file (so the
  *     separate [ComposeHotAndroidReloadTask] can discover it via `pidFileOrchestrationPort`);
- *  2. connects the server to the tooling (e.g. the IDE) awaiting the session (see 'OrchestrationListener'),
- *     and launches the headless devtools, which answers the IDE's reload requests (see 'hotAndroidDevTools.kt');
+ *  2. connects the server to the tooling (e.g. the IDE) awaiting the session (see 'OrchestrationListener');
  *  3. bridges the device to that server with `adb reverse tcp:PORT tcp:PORT`;
  *  4. launches the (already installed) app, handing it the port and the delivered
  *     [HotReloadProperty]s via `am start` extras; the app's 'HotReloadInitProvider' bridges them
  *     into system properties, so 'HotReloadEnvironment' reads work on Android like anywhere else;
- *  5. blocks, keeping the server alive for the session, and tears the bridge down on stop
+ *  5. once the session is initialized (pending reloads cleared, APK class names collected), launches
+ *     the headless devtools, which answers the IDE's reload requests and, in `--auto` sessions,
+ *     hosts the continuous recompiler (see 'hotAndroidDevTools.kt');
+ *  6. blocks, keeping the server alive for the session, and tears the bridge down on stop
  *     (Ctrl-C, or a [ShutdownRequest], e.g. by the IDE).
  *
  * Installation itself is delegated to AGP's `install<Variant>` task (a task dependency).
+ *
+ * With `--auto` the task starts the devtools with `GradleBuildContinuous`, which hosts a **continuous**
+ * child Gradle build (`./gradlew <proj>:<reloadTask> -t`) watching the compile inputs and reloading on
+ * every save. The devtools forwards its logs (recompiler results, compile errors) to the session's orchestration
+ * server; the run task prints them, playing the role the application's agent plays on desktop (see 'agent/logging.kt').
  */
 internal val Project.hotAndroidRunTasks: Future<List<TaskProvider<ComposeHotAndroidRunTask>?>> by projectFuture {
     forAllAndroidCompilations { compilation ->
@@ -123,8 +137,11 @@ private val KotlinJvmAndroidCompilation.hotAndroidRunTask: Future<TaskProvider<C
         task.orchestrationListeners.putAll(project.orchestrationListenerPortSystemProperties())
         task.orchestrationListeners.putAll(project.orchestrationListenerPortEnvironmentVariables())
 
-        /* The devtools, which answers the IDE's reload requests (see 'hotAndroidDevTools.kt'): IDE builds only */
-        if (project.composeReloadIdeaComposeHotReload && project.composeReloadDevToolsEnabled) {
+        /*
+         * The devtools answers the IDE's reload requests and, in '--auto' sessions, hosts the continuous
+         * recompiler (see 'hotAndroidDevTools.kt').
+         */
+        if (project.composeReloadDevToolsEnabled) {
             task.devToolsClasspath.from(project.composeHotReloadDevToolsConfiguration)
         }
         task.devToolsProperties.set(project.hotAndroidDevToolsProperties(compilation.hotAndroidReloadTaskName))
@@ -197,8 +214,9 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     val orchestrationListeners: MapProperty<String, String> = project.objects.mapProperty(String::class.java, String::class.java)
 
     /**
-     * The classpath of the devtools, which answers the IDE's reload requests (see 'hotAndroidDevTools.kt'):
-     * empty unless the build is launched by the IDE.
+     * The classpath of the devtools, which answers the IDE's reload requests and hosts the continuous
+     * recompiler in '--auto' sessions (see 'hotAndroidDevTools.kt'): empty when the devtools is
+     * disabled ('compose.reload.devToolsEnabled').
      */
     @get:Internal
     val devToolsClasspath: ConfigurableFileCollection = project.objects.fileCollection()
@@ -207,7 +225,7 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     @get:Internal
     val devToolsProperties: MapProperty<String, String> = project.objects.mapProperty(String::class.java, String::class.java)
 
-    /** Where the devtools' output goes. */
+    /** Where the output of the devtools goes. */
     @get:Internal
     val devToolsLogFile: RegularFileProperty = project.objects.fileProperty()
 
@@ -218,6 +236,29 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     /** AGP's APK output root ('build/outputs/apk') of the module this task runs. */
     @get:Internal
     val apkSearchDir: DirectoryProperty = project.objects.directoryProperty()
+
+    /**
+     * Enables/Disables the 'auto reload mode'.
+     * The auto-reload mode will detect changes to any source file, automatically, recompiles the project
+     * and issues a hot-reload.
+     */
+    @get:Internal
+    @get:JvmName("getIsAutoReloadEnabled")
+    val isAutoReloadEnabled: Property<Boolean> = project.objects.property<Boolean>().convention(
+        project.ideIsRecompileContinuousMode.orElse(project.composeReloadGradleBuildContinuous)
+    )
+
+    @Option(option = "autoReload", description = "Enables automatic recompilation/reload once the source files change")
+    @Suppress("unused")
+    internal fun autoReload(enabled: Boolean) {
+        isAutoReloadEnabled.set(enabled)
+    }
+
+    @Suppress("unused")
+    @Option(option = "auto", description = "Enables automatic recompilation/reload once the source files change")
+    internal fun auto(enabled: Boolean) {
+        isAutoReloadEnabled.set(enabled)
+    }
 
     @Inject
     protected abstract fun getCancellationToken(): BuildCancellationToken
@@ -255,16 +296,32 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
             latch.countDown()
         }
 
+        val auto = isAutoReloadEnabled.getOrElse(false)
+        /* The devtools runs when the IDE awaits the session (it answers its reload requests) or in auto mode (it hosts the continuous recompiler) */
+        val shouldRunDevTools = auto || orchestrationListeners.get().isNotEmpty()
         var devTools: HotAndroidDevTools? = null
+
+        /*
+         * Register the logger.
+         * The devtools sends its logs after a 'logger' registered with the orchestration.
+         * In auto mode we receive those logs and print them to the console.
+         */
+        if (shouldRunDevTools) {
+            runCatching {
+                launchTask {
+                    server.update(OrchestrationLoggerState) { state ->
+                        state.withLogger(OrchestrationLoggerState.LoggerId.create())
+                    }
+                }.getBlocking(15.seconds).getOrThrow()
+            }.onFailure { logger.warn("Compose Hot Reload (Android): devtools logs are unavailable: $it") }
+        }
+        val logMessageListener = if (auto) {
+            server.messages.withType<LogMessage>().invokeOnValue(::printSessionLog)
+        } else null
 
         try {
             /* 3. Connect the tooling awaiting the session before the app is launched: it observes the whole session. */
             server.connectOrchestrationListeners(orchestrationListeners.get())
-
-            /* The devtools answers the IDE's reload requests */
-            devTools = runCatching { startDevTools(port, pidFilePath) }
-                .onFailure { logger.warn("Compose Hot Reload (Android): reloading from the IDE is unavailable: $it") }
-                .getOrNull()
 
             /* 4. Bridge the device's localhost:PORT to the host server. */
             adb(adb, serial, "reverse", "tcp:$port", "tcp:$port")
@@ -301,6 +358,7 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
 
             val separator = "________________________________________________________________________________________________"
             val reloadTaskPath = projectPath.get().trimEnd(':') + ":reload"
+            val thisTaskPath = projectPath.get().trimEnd(':') + ":" + name
             logger.quiet(
                 buildString {
                     appendLine(" $separator")
@@ -310,17 +368,41 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
                     appendLine("| Logs: adb -s $serial logcat -s ComposeHotReload")
                     appendLine("| $separator")
                     appendLine()
-                    appendLine("| Explicit Reload Mode:")
-                    appendLine("| Use `./gradlew $reloadTaskPath` to hot reload the application")
+                    if (auto) {
+                        appendLine("| Auto Reload Mode:")
+                        appendLine("| Compose Hot Reload will launch a separate Gradle Daemon")
+                        appendLine("| to continuously recompile and reload the application when source code is changed.")
+                    } else {
+                        /* The reload task the devtools builds; the same name it gets (see 'hotAndroidDevToolsProperties') */
+                        val hotReloadTaskPath = projectPath.get().trimEnd(':') + ":" +
+                            devToolsProperties.get()[HotReloadProperty.GradleBuildTask.key]
+                        appendLine("| Explicit Reload Mode:")
+                        appendLine("| Use `./gradlew $reloadTaskPath` to hot reload the application")
+                        appendLine("| Use `./gradlew $hotReloadTaskPath` to hot reload the application (alternative)")
+                        appendLine("| Use `./gradlew $thisTaskPath --auto` to automatically reload the application on source changes")
+                    }
                     appendLine("| $separator")
                     append("Press Ctrl-C to stop the session.")
                 }
             )
 
-            /* 6. Keep the server alive until the build is cancelled (Ctrl-C), a shutdown is requested, or the server stops. */
+            /*
+             * 6. Start the devtools once the session is initialized.
+             */
+            if (shouldRunDevTools) {
+                devTools = runCatching { startDevTools(port, pidFilePath, isContinuous = auto) }
+                    .onFailure {
+                        val feature = if (auto) "auto reload" else "reloading from the IDE"
+                        logger.warn("Compose Hot Reload (Android): $feature is unavailable: $it")
+                    }
+                    .getOrNull()
+            }
+
+            /* 7. Keep the server alive until the build is cancelled (Ctrl-C), a shutdown is requested, or the server stops. */
             latch.await()
         } finally {
             shutdownListener.dispose()
+            logMessageListener?.dispose()
 
             /* The session is over: stop the app too. */
             runCatching { adb(adb, serial, "shell", "am", "force-stop", appId) }
@@ -333,11 +415,10 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     }
 
     /**
-     * Launches the devtools (headless) as a client of the session's orchestration server, when the IDE
-     * awaits the session; see 'hotAndroidDevTools.kt'.
+     * Launches the devtools (headless) as a client of the session's orchestration server
+     * (see 'hotAndroidDevTools.kt').
      */
-    private fun startDevTools(orchestrationPort: Int, pidFile: Path): HotAndroidDevTools? {
-        if (orchestrationListeners.get().isEmpty()) return null
+    private fun startDevTools(orchestrationPort: Int, pidFile: Path, isContinuous: Boolean): HotAndroidDevTools? {
         val classpath = devToolsClasspath.files
         if (classpath.isEmpty()) return null
 
@@ -346,10 +427,29 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
             javaExecutable = javaHome.javaExecutable,
             classpath = classpath,
             properties = devToolsProperties.get() +
-                hotAndroidDevToolsSessionProperties(orchestrationPort, pidFile, javaHome.path),
+                hotAndroidDevToolsSessionProperties(orchestrationPort, pidFile, javaHome.path, isContinuous),
         )
 
         return HotAndroidDevTools.start(command, devToolsLogFile.get().asFile, logger)
+    }
+
+    /**
+     * Prints a log message of the session's orchestration to the Gradle console: the devtools forward
+     * the continuous reload build's output — compile errors, reload results, warnings — this way (see
+     * 'GradleRecompiler'), which on desktop is printed by the application's agent instead
+     * (see 'agent/logging.kt').
+     */
+    private fun printSessionLog(log: LogMessage) {
+        val message = log.throwableClassName?.let { throwable ->
+            "${log.message}\n$throwable: ${log.throwableMessage.orEmpty()}"
+        } ?: log.message
+
+        when (log.level) {
+            Logger.Level.Trace, Logger.Level.Debug -> logger.debug(message)
+            Logger.Level.Info -> logger.lifecycle(message)
+            Logger.Level.Warn -> logger.warn(message)
+            Logger.Level.Error -> logger.error(message)
+        }
     }
 
     private fun collectApkClassNames() {

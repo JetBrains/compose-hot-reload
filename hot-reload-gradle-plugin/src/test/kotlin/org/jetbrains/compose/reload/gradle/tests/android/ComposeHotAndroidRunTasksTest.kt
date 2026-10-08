@@ -14,6 +14,8 @@ import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.withType
 import org.jetbrains.compose.reload.gradle.android.ComposeHotAndroidRunTask
 import org.jetbrains.compose.reload.orchestration.orchestrationListenerPortProperty
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -165,4 +167,52 @@ class ComposeHotAndroidRunTasksTest {
         }
     }
 
+    @Test
+    fun `test - auto reload - disabled by default`() = CONTINUOUS_BUILD_PROPERTY_LOCK.withLock {
+        val project = androidProject(AndroidProjectKind.Kmp)
+        project.evaluate()
+
+        assertFalse(
+            project.tasks.withType<ComposeHotAndroidRunTask>().getByName("hotRunAndroid")
+                .isAutoReloadEnabled.get(),
+            "Auto reload is off by default: the session is explicit reload only"
+        )
+    }
+
+    @Test
+    fun `test - auto reload - enabled by the continuous build property`() = CONTINUOUS_BUILD_PROPERTY_LOCK.withLock {
+        /* The same property desktop's 'ComposeHotRun' honours */
+        System.setProperty("compose.reload.build.continuous", "true")
+        try {
+            val project = androidProject(AndroidProjectKind.Kmp)
+            project.evaluate()
+
+            assertTrue(
+                project.tasks.withType<ComposeHotAndroidRunTask>().getByName("hotRunAndroid")
+                    .isAutoReloadEnabled.get()
+            )
+        } finally {
+            System.clearProperty("compose.reload.build.continuous")
+        }
+    }
+
+    @Test
+    fun `test - auto reload - enabled by the task option`() {
+        val project = androidProject(AndroidProjectKind.Kmp)
+        project.evaluate()
+
+        val runTask = project.tasks.withType<ComposeHotAndroidRunTask>().getByName("hotRunAndroid")
+        runTask.auto(true)
+
+        assertTrue(runTask.isAutoReloadEnabled.get())
+    }
+
+    companion object {
+        /*
+         * JUnit runs these tests concurrently (see 'testConventions.kt'), and the
+         * 'compose.reload.build.continuous' property is JVM-wide: the tests reading and writing it
+         * must not interleave.
+         */
+        private val CONTINUOUS_BUILD_PROPERTY_LOCK = ReentrantLock()
+    }
 }
