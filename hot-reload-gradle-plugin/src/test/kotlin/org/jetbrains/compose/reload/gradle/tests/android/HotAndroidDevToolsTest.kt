@@ -20,6 +20,7 @@ import kotlin.io.path.Path
 import kotlin.io.path.absolutePathString
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class HotAndroidDevToolsTest {
@@ -48,8 +49,11 @@ class HotAndroidDevToolsTest {
         val project = androidProject(AndroidProjectKind.Kmp)
         project.evaluate()
 
-        /* Not resolved (e.g. downloaded) for builds which are not launched by the IDE */
-        assertEquals(emptySet(), project.runTask().devToolsClasspath.from)
+        /*
+         * The classpath is wired in every build so '--auto' is always available: the devtools hosts the
+         * continuous recompiler. The classpath is resolved only when the task starts it.
+         */
+        assertTrue(project.runTask().devToolsClasspath.from.isNotEmpty(), "Expected the devtools classpath")
     }
 
     @Test
@@ -63,7 +67,8 @@ class HotAndroidDevToolsTest {
         assertEquals(project.rootDir.absolutePath, properties[HotReloadProperty.GradleBuildRoot.key])
         assertEquals(project.path, properties[HotReloadProperty.GradleBuildProject.key])
         assertEquals("hotReloadAndroid", properties[HotReloadProperty.GradleBuildTask.key])
-        assertEquals("false", properties[HotReloadProperty.GradleBuildContinuous.key])
+        /* Continuous mode is only decided when the session runs ('--auto'), not at configuration time */
+        assertNull(properties[HotReloadProperty.GradleBuildContinuous.key])
     }
 
     @Test
@@ -78,7 +83,7 @@ class HotAndroidDevToolsTest {
     }
 
     @Test
-    fun `test - session properties`() {
+    fun `test - session properties - explicit mode`() {
         val pidFile = Path("build/run/androidComposeHotReload/androidComposeHotReload.pid")
         val javaHome = Path("/jdk")
 
@@ -88,9 +93,25 @@ class HotAndroidDevToolsTest {
                 HotReloadProperty.ParentPid.key to ProcessHandle.current().pid().toString(),
                 HotReloadProperty.PidFile.key to pidFile.absolutePathString(),
                 HotReloadProperty.GradleJavaHome.key to javaHome.absolutePathString(),
+                HotReloadProperty.GradleBuildContinuous.key to "false",
             ),
-            hotAndroidDevToolsSessionProperties(orchestrationPort = 2411, pidFile = pidFile, javaHome = javaHome)
+            hotAndroidDevToolsSessionProperties(
+                orchestrationPort = 2411, pidFile = pidFile, javaHome = javaHome, isContinuous = false
+            )
         )
+    }
+
+    @Test
+    fun `test - session properties - auto mode`() {
+        val sessionProperties = hotAndroidDevToolsSessionProperties(
+            orchestrationPort = 2411,
+            pidFile = Path("build/run/androidComposeHotReload/androidComposeHotReload.pid"),
+            javaHome = Path("/jdk"),
+            isContinuous = true,
+        )
+
+        /* In '--auto' sessions the devtools hosts a continuous recompiler, like on desktop */
+        assertEquals("true", sessionProperties[HotReloadProperty.GradleBuildContinuous.key])
     }
 
     @Test

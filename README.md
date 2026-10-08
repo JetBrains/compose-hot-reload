@@ -274,6 +274,24 @@ applications can be reloaded together.
 
 The application's hot reload logs are available via `adb logcat -s ComposeHotReload`.
 
+### Automatic reload
+
+Instead of reloading manually after every change, start the session with `--auto`
+(or `--autoReload`):
+
+```shell
+./gradlew :app:hotRunAndroid --auto   # a KMP app module with an Android target
+./gradlew :androidApp:hotRun --auto   # an Android-only app module
+```
+
+The session then watches your sources and hot-reloads on every save. 
+Compile errors and reload results are printed to the run task's console; the
+application keeps running when a change fails to compile, and the next successful save reloads it.
+The default also follows the desktop: set the `compose.reload.build.continuous` Gradle property to
+`true` to enable it without the argument.
+
+Stopping the session (Ctrl-C) stops the watching build and the application.
+
 ### Current limitations
 
 - **Method-body changes only.** The Android runtime can only redefine the bodies of existing
@@ -285,8 +303,9 @@ The application's hot reload logs are available via `adb logcat -s ComposeHotRel
   in `remember { … }` is lost; state held outside the composition (e.g. in `ViewModel`s or
   singletons) survives. Use the [runtime API](docs/Known_limitations.md) hooks to reset or restore
   state explicitly after a reload.
-- **Explicit reload mode only.** The `--auto`/`--autoReload` arguments, the DevTools window, and
-  the MCP server apply to the desktop (JVM) target only. Reload Android apps with the `reload`
+- **No DevTools window or MCP server.** The `--auto`/`--autoReload` arguments work on Android (the
+  DevTools runs headless and prints to the run task's console), but the DevTools window and the MCP
+  server apply to the desktop (JVM) target only. Reload Android apps explicitly with the `reload`
   Gradle task.
 - **Compose Multiplatform resources are not reloaded.** Changes to resources in
   `composeResources` (strings, images, fonts, …) are not picked up; restart the app to see them.
