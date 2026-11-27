@@ -21,6 +21,35 @@
 
 static jvmtiEnv *gJvmti = nullptr;
 
+typedef jvmtiError (*StructurallyRedefineClasses)(jvmtiEnv *, jint, const jvmtiClassDefinition *);
+static StructurallyRedefineClasses gStructurallyRedefine = nullptr;
+static const char *kStructurallyRedefineId = "com.android.art.class.structurally_redefine_classes";
+
+static void DeallocateParams(jvmtiEnv *jvmti, jvmtiParamInfo *params, jint count) {
+    for (jint i = 0; i < count; i++) {
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(params[i].name));
+    }
+    jvmti->Deallocate(reinterpret_cast<unsigned char *>(params));
+}
+
+static StructurallyRedefineClasses FindStructurallyRedefine(jvmtiEnv *jvmti) {
+    jint count = 0;
+    jvmtiExtensionFunctionInfo *functions = nullptr;
+    if (jvmti->GetExtensionFunctions(&count, &functions) != JVMTI_ERROR_NONE) return nullptr;
+    StructurallyRedefineClasses found = nullptr;
+    for (jint i = 0; i < count; i++) {
+        if (strcmp(functions[i].id, kStructurallyRedefineId) == 0) {
+            found = reinterpret_cast<StructurallyRedefineClasses>(functions[i].func);
+        }
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions[i].id));
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions[i].short_description));
+        DeallocateParams(jvmti, functions[i].params, functions[i].param_count);
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions[i].errors));
+    }
+    jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions));
+    return found;
+}
+
 // Called by ART when the agent is attached via Debug.attachJvmtiAgent(...).
 extern "C" JNIEXPORT jint JNICALL
 Agent_OnAttach(JavaVM *vm, char *options, void *reserved) {
@@ -39,7 +68,9 @@ Agent_OnAttach(JavaVM *vm, char *options, void *reserved) {
         return JNI_ERR;
     }
     gJvmti = jvmti;
-    LOGI("JVMTI ready; can_redefine_classes acquired");
+    gStructurallyRedefine = FindStructurallyRedefine(jvmti);
+    LOGI("JVMTI ready; can_redefine_classes acquired; structural redefinition %s",
+         gStructurallyRedefine != nullptr ? "available" : "unavailable");
     return JNI_OK;
 }
 
@@ -82,7 +113,9 @@ Java_org_jetbrains_compose_reload_android_NativeRedefiner_redefine(
                 reinterpret_cast<const unsigned char *>(buffers[static_cast<size_t>(i)]);
     }
 
-    jvmtiError err = gJvmti->RedefineClasses(static_cast<jint>(count), defs.data());
+    jvmtiError err = gStructurallyRedefine != nullptr
+                     ? gStructurallyRedefine(gJvmti, static_cast<jint>(count), defs.data())
+                     : gJvmti->RedefineClasses(static_cast<jint>(count), defs.data());
     for (jsize i = 0; i < count; i++) {
         env->ReleaseByteArrayElements(dex_handles[static_cast<size_t>(i)],
                                       buffers[static_cast<size_t>(i)], JNI_ABORT);
