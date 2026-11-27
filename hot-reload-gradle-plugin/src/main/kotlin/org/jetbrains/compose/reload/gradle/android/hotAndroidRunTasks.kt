@@ -8,6 +8,7 @@ package org.jetbrains.compose.reload.gradle.android
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import org.gradle.api.DefaultTask
 import org.gradle.api.Project
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.MapProperty
@@ -38,6 +39,7 @@ import org.jetbrains.compose.reload.gradle.projectFuture
 import org.jetbrains.compose.reload.orchestration.startOrchestrationServer
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJvmAndroidCompilation
 import java.util.concurrent.CountDownLatch
+import kotlin.io.path.deleteIfExists
 import javax.inject.Inject
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createParentDirectories
@@ -104,6 +106,10 @@ private val KotlinJvmAndroidCompilation.hotAndroidRunTask: Future<TaskProvider<C
             compilation.runBuildDirectory("classpath").map { it.file(APK_CLASS_NAMES_FILE) }
         )
         task.apkSearchDir.set(project.layout.buildDirectory.dir("outputs/apk"))
+
+        task.sessionClasspath.from(snapshotTask.map { it.classpath })
+        task.sessionClassesDir.set(compilation.runBuildDirectory("classpath").map { it.dir(SESSION_CLASSES_DIR) })
+        task.pendingRequestFile.set(snapshotTask.flatMap { it.pendingRequestFile })
     }
 }
 
@@ -157,6 +163,15 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     /** AGP's APK output root ('build/outputs/apk') of the module this task runs. */
     @get:Internal
     val apkSearchDir: DirectoryProperty = project.objects.directoryProperty()
+
+    @get:Internal
+    val sessionClasspath: ConfigurableFileCollection = project.objects.fileCollection()
+
+    @get:Internal
+    val sessionClassesDir: DirectoryProperty = project.objects.directoryProperty()
+
+    @get:Internal
+    val pendingRequestFile: RegularFileProperty = project.objects.fileProperty()
 
     @Inject
     protected abstract fun getCancellationToken(): BuildCancellationToken
@@ -216,6 +231,11 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
             /* The classes of the packaged APKs used for reload validation. */
             runCatching { collectApkClassNames() }
                 .onFailure { logger.warn("Could not collect the APK's class names: $it") }
+
+            runCatching {
+                pendingRequestFile.orNull?.asFile?.toPath()?.deleteIfExists()
+                collectSessionClasses(sessionClasspath.files, sessionClassesDir.get().asFile.toPath())
+            }.onFailure { logger.warn("Could not collect the session's classes: $it") }
 
             val separator = "________________________________________________________________________________________________"
             val reloadTaskPath = projectPath.get().trimEnd(':') + ":reload"

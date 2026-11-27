@@ -54,6 +54,7 @@ tasks.shadowJar.configure {
 
 tasks.withType<ShadowJar>().configureEach {
     relocate("kotlinx", "org.jetbrains.compose.reload.shadow.kotlinx")
+    relocate("org.objectweb.asm", "org.jetbrains.compose.reload.shadow.asm")
     /* We're shading kotlinx as 'runtime' dependency; Consumers are not supposed to compile against it. */
     exclude("**/kotlinx-serialization-core.kotlin_module")
     exclude("**/kotlinx-serialization-json.kotlin_module")
@@ -109,6 +110,7 @@ dependencies {
     embedded(project(":hot-reload-gradle-idea"))
     embedded(project(":hot-reload-core"))
     embedded(project(":hot-reload-orchestration"))
+    embedded(project(":hot-reload-analysis"))
 
     testImplementation(kotlin("test"))
     testImplementation(gradleKotlinDsl())

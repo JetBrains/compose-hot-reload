@@ -277,8 +277,9 @@ internal constructor() : OrchestrationPackage(), Serializable {
      * @param dexByClassName maps each fully-qualified (dot-separated) class name to the bytes of a
      * DEX file that redefines it. ART's method-body-only limit still applies to each entry.
      */
-    public class ReloadDexRequest(
+    public class ReloadDexRequest @JvmOverloads constructor(
         public val dexByClassName: Map<String, ByteArray>,
+        public val groupKeys: Set<Int> = emptySet(),
     ) : OrchestrationMessage() {
         internal companion object {
             @Suppress("unused")
@@ -286,7 +287,7 @@ internal constructor() : OrchestrationPackage(), Serializable {
         }
 
         override fun toString(): String {
-            return "ReloadDexRequest(${dexByClassName.keys})"
+            return "ReloadDexRequest(${dexByClassName.keys}, groupKeys=$groupKeys)"
         }
 
         override fun hashCode(): Int {
@@ -295,6 +296,7 @@ internal constructor() : OrchestrationPackage(), Serializable {
                 hashCode = 31 * hashCode + className.hashCode()
                 hashCode = 31 * hashCode + dex.contentHashCode()
             }
+            hashCode = 31 * hashCode + groupKeys.hashCode()
             return hashCode
         }
 
@@ -302,6 +304,7 @@ internal constructor() : OrchestrationPackage(), Serializable {
             if (other === this) return true
             if (other !is ReloadDexRequest) return false
             if (other.dexByClassName.keys != dexByClassName.keys) return false
+            if (other.groupKeys != groupKeys) return false
             return dexByClassName.all { (className, dex) ->
                 other.dexByClassName[className]?.contentEquals(dex) == true
             }

@@ -109,7 +109,11 @@ object AndroidHotReloadRuntime {
      * bytes redefining exactly that class) as one all-or-nothing JVMTI call, then performs a single
      * composition reload and fires the after-reload hooks on the main thread.
      */
-    fun redefineAll(reloadRequestId: OrchestrationMessageId, dexByClassName: Map<String, ByteArray>): Throwable? {
+    fun redefineAll(
+        reloadRequestId: OrchestrationMessageId,
+        dexByClassName: Map<String, ByteArray>,
+        groupKeys: Set<Int> = emptySet(),
+    ): Throwable? {
         if (!initialized) return IllegalStateException("redefineAll called before initialize()")
         val error = redefineEach(dexByClassName)
         if (error != null) {
@@ -117,10 +121,20 @@ object AndroidHotReloadRuntime {
             return error
         }
         runOnMain {
-            reloadCompositionState()
+            recompose(groupKeys)
             fireAfterHotReload(reloadRequestId, AndroidReload.toLeft())
         }
         return null
+    }
+
+    private fun recompose(groupKeys: Set<Int>) {
+        val loader = composeClassLoader ?: return
+        if (groupKeys.isEmpty()) {
+            reloadCompositionState(loader)
+            return
+        }
+        logger.info("Invalidating ${groupKeys.size} composable function(s)")
+        groupKeys.forEach { key -> invalidateGroupsWithKey(loader, key) }
     }
 
     private fun redefineEach(dexByClassName: Map<String, ByteArray>): Throwable? {
