@@ -18,13 +18,16 @@ import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.UntrackedTask
+import org.gradle.api.tasks.options.Option
 import org.gradle.initialization.BuildCancellationToken
 import org.gradle.kotlin.dsl.property
 import org.jetbrains.compose.reload.InternalHotReloadApi
 import org.jetbrains.compose.reload.core.HOT_RELOAD_VERSION
 import org.jetbrains.compose.reload.core.HotReloadProperty
+import org.jetbrains.compose.reload.core.Os
 import org.jetbrains.compose.reload.core.PidFileInfo
 import org.jetbrains.compose.reload.core.deleteMyPidFileIfExists
+import org.jetbrains.compose.reload.core.destroyWithDescendants
 import org.jetbrains.compose.reload.core.getBlocking
 import org.jetbrains.compose.reload.core.getOrThrow
 import org.jetbrains.compose.reload.core.invokeOnFinish
@@ -39,6 +42,7 @@ import org.jetbrains.compose.reload.gradle.projectFuture
 import org.jetbrains.compose.reload.orchestration.startOrchestrationServer
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJvmAndroidCompilation
 import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 import kotlin.io.path.deleteIfExists
 import javax.inject.Inject
 import kotlin.io.path.createDirectories
@@ -110,6 +114,7 @@ private val KotlinJvmAndroidCompilation.hotAndroidRunTask: Future<TaskProvider<C
         task.sessionClasspath.from(snapshotTask.map { it.classpath })
         task.sessionClassesDir.set(compilation.runBuildDirectory("classpath").map { it.dir(SESSION_CLASSES_DIR) })
         task.pendingRequestFile.set(snapshotTask.flatMap { it.pendingRequestFile })
+        task.rootDirectory.set(project.rootProject.layout.projectDirectory)
     }
 }
 
@@ -173,6 +178,19 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     @get:Internal
     val pendingRequestFile: RegularFileProperty = project.objects.fileProperty()
 
+    @get:Internal
+    val rootDirectory: DirectoryProperty = project.objects.directoryProperty()
+
+    @get:Internal
+    @get:JvmName("getIsAutoReloadEnabled")
+    val isAutoReloadEnabled: Property<Boolean> = project.objects.property<Boolean>().convention(false)
+
+    @Suppress("unused")
+    @Option(option = "auto", description = "Enables automatic recompilation/reload once the source files change")
+    internal fun auto(enabled: Boolean) {
+        isAutoReloadEnabled.set(enabled)
+    }
+
     @Inject
     protected abstract fun getCancellationToken(): BuildCancellationToken
 
@@ -202,6 +220,7 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
         server.invokeOnFinish { latch.countDown() }
         getCancellationToken().addCallback { latch.countDown() }
 
+        var autoReload: Process? = null
         try {
             /* 3. Bridge the device's localhost:PORT to the host server. */
             adb(adb, serial, "reverse", "tcp:$port", "tcp:$port")
@@ -248,22 +267,54 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
                     appendLine("| Logs: adb -s $serial logcat -s ComposeHotReload")
                     appendLine("| $separator")
                     appendLine()
-                    appendLine("| Explicit Reload Mode:")
-                    appendLine("| Use `./gradlew $reloadTaskPath` to hot reload the application")
+                    if (isAutoReloadEnabled.get()) {
+                        appendLine("| Auto Reload Mode:")
+                        appendLine("| Saving a source file hot reloads the application")
+                    } else {
+                        appendLine("| Explicit Reload Mode:")
+                        appendLine("| Use `./gradlew $reloadTaskPath` to hot reload the application")
+                    }
                     appendLine("| $separator")
                     append("Press Ctrl-C to stop the session.")
                 }
             )
 
+            if (isAutoReloadEnabled.get()) autoReload = startAutoReload(reloadTaskPath)
+
             /* 5. Keep the server alive until the build is cancelled (Ctrl-C) or the server stops. */
             latch.await()
         } finally {
+            autoReload?.toHandle()?.destroyWithDescendants()
             /* The session is over: stop the app too. */
             runCatching { adb(adb, serial, "shell", "am", "force-stop", appId) }
             runCatching { adb(adb, serial, "reverse", "--remove", "tcp:$port") }
             runCatching { pidFilePath.deleteMyPidFileIfExists(pidInfo) }
             server.close()
         }
+    }
+
+    private fun startAutoReload(reloadTaskPath: String): Process {
+        val wrapper = if (Os.currentOrNull() == Os.Windows) listOf("cmd", "/c", "gradlew.bat") else listOf("./gradlew")
+        val process = ProcessBuilder(wrapper + listOf(reloadTaskPath, "-t", "--no-daemon", "--console=plain"))
+            .directory(rootDirectory.get().asFile)
+            .redirectErrorStream(true)
+            .apply { System.getProperty("java.home")?.let { environment()["JAVA_HOME"] = it } }
+            .start()
+        thread(isDaemon = true, name = "Compose Hot Reload (Android): auto reload") {
+            var watching = false
+            process.inputStream.bufferedReader().forEachLine { line ->
+                when {
+                    !watching && line.startsWith("Waiting for changes") -> {
+                        watching = true
+                        logger.quiet("Auto reload is watching the source files")
+                    }
+                    line.startsWith("e: ") || line.startsWith("FAILURE: ") || "RELOAD FAILED" in line -> logger.error(line)
+                    line.startsWith("Hot reload (Android):") || line == "RELOAD OK" -> logger.quiet(line)
+                    else -> logger.info(line)
+                }
+            }
+        }
+        return process
     }
 
     private fun collectApkClassNames() {
