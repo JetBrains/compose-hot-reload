@@ -22,7 +22,6 @@ import org.gradle.api.tasks.TaskProvider
 import org.gradle.kotlin.dsl.property
 import org.gradle.work.DisableCachingByDefault
 import org.jetbrains.compose.reload.InternalHotReloadApi
-import org.jetbrains.compose.reload.analysis.ClassInfo
 import org.jetbrains.compose.reload.core.leftOr
 import org.jetbrains.compose.reload.gradle.ComposeHotReloadOtherTask
 import org.jetbrains.compose.reload.gradle.Future
@@ -83,9 +82,6 @@ internal class PendingAndroidReload(
         private const val serialVersionUID: Long = 3L
     }
 }
-
-internal fun composeGroupKeys(bytecode: ByteArray): List<Int> =
-    ClassInfo(bytecode)?.methods?.values.orEmpty().mapNotNull { method -> method.rootScope.group?.key }
 
 internal val Project.hotAndroidReloadTasks: Future<List<TaskProvider<ComposeHotAndroidReloadTask>?>> by projectFuture {
     forAllAndroidCompilations { compilation ->
@@ -203,15 +199,9 @@ abstract class ComposeHotAndroidReloadTask : DefaultTask(), ComposeHotReloadOthe
         }
 
         val payload: Map<String, ByteArray>
-        val groupKeys: Set<Int>
-        val bytecode: Map<String, ByteArray>
-        val sessionClasses = pendingFile.resolveSibling(SESSION_CLASSES_DIR)
         val extractedClasses = Files.createTempDirectory("chr-reload-classes")
         try {
             val classFiles = locateClassFiles(pending.changedClasses + pending.addedClasses, extractedClasses)
-            bytecode = classFiles.mapValues { (_, file) -> Files.readAllBytes(file) }
-            groupKeys = dirtyComposeGroupKeys(sessionClasses, bytecode.values)
-                ?: bytecode.values.flatMapTo(LinkedHashSet()) { composeGroupKeys(it) }
             payload = AndroidClassDexer.dex(
                 r8Jar = Path.of(
                     r8Jar.orNull
@@ -242,7 +232,7 @@ abstract class ComposeHotAndroidReloadTask : DefaultTask(), ComposeHotReloadOthe
                 error("Failed to connect to the application's orchestration server")
             }
 
-            val request = ReloadDexRequest(payload, groupKeys)
+            val request = ReloadDexRequest(payload)
             logger.lifecycle("Sending ReloadDexRequest id=${request.messageId} classes=${payload.keys}")
 
             val result = client.sendAndAwaitBlocking(request, resultTimeout) { message ->
@@ -255,7 +245,6 @@ abstract class ComposeHotAndroidReloadTask : DefaultTask(), ComposeHotReloadOthe
                     logger.lifecycle("RELOAD OK")
                     /* Ship-once: clear pending only on success so a failed reload can be retried. */
                     pendingFile.deleteIfExists()
-                    updateSessionClasses(sessionClasses, bytecode)
                     if (definedClasses.isNotEmpty()) {
                         apkClassNamesFile.appendText(definedClasses.sorted().joinToString("\n", prefix = "\n", postfix = "\n"))
                     }

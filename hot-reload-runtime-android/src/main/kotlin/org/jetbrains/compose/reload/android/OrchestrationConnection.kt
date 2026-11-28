@@ -55,7 +55,7 @@ object OrchestrationConnection {
         launchTask("ReloadDexRequest listener") {
             client.messages.withType<ReloadDexRequest>().collect { request ->
                 logger.info("Received ReloadDexRequest for ${request.dexByClassName.keys}")
-                val error = AndroidHotReloadRuntime.redefineAll(request.messageId, request.dexByClassName, request.groupKeys)
+                val error = AndroidHotReloadRuntime.redefineAll(request.messageId, request.dexByClassName)
                 if (error == null) {
                     client.sendAsync(ReloadClassesResult(request.messageId, true))
                 } else {

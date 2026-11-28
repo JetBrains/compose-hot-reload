@@ -49,8 +49,8 @@ private const val AGENT_SO = "lib$AGENT_LIB.so"
  *  - enable Compose hot-reload mode on the application classloader;
  *  - drive recomposition after a reload ([invalidateGroupsWithKey] / [reloadCompositionState]).
  *
- * Scope: **method-body-only** changes (ART's built-in `RedefineClasses` limit). Added methods
- * and fields are supported where ART offers structural redefinition (API 30+).
+ * Scope: **method-body-only** changes (ART's built-in `RedefineClasses` limit). Structural
+ * changes are not supported.
  *
  * Requirements: a **debuggable** app on API 28+ (JVMTI attach preconditions).
  */
@@ -109,11 +109,7 @@ object AndroidHotReloadRuntime {
      * bytes redefining exactly that class) as one all-or-nothing JVMTI call, then performs a single
      * composition reload and fires the after-reload hooks on the main thread.
      */
-    fun redefineAll(
-        reloadRequestId: OrchestrationMessageId,
-        dexByClassName: Map<String, ByteArray>,
-        groupKeys: Set<Int> = emptySet(),
-    ): Throwable? {
+    fun redefineAll(reloadRequestId: OrchestrationMessageId, dexByClassName: Map<String, ByteArray>): Throwable? {
         if (!initialized) return IllegalStateException("redefineAll called before initialize()")
         val error = redefineEach(dexByClassName)
         if (error != null) {
@@ -121,20 +117,10 @@ object AndroidHotReloadRuntime {
             return error
         }
         runOnMain {
-            recompose(groupKeys)
+            reloadCompositionState()
             fireAfterHotReload(reloadRequestId, AndroidReload.toLeft())
         }
         return null
-    }
-
-    private fun recompose(groupKeys: Set<Int>) {
-        val loader = composeClassLoader ?: return
-        if (groupKeys.isEmpty()) {
-            reloadCompositionState(loader)
-            return
-        }
-        logger.info("Invalidating ${groupKeys.size} composable function(s)")
-        groupKeys.forEach { key -> invalidateGroupsWithKey(loader, key) }
     }
 
     private fun redefineEach(dexByClassName: Map<String, ByteArray>): Throwable? {
@@ -172,10 +158,7 @@ object AndroidHotReloadRuntime {
         /* One JVMTI call redefines the whole batch: all classes or none. */
         val rc = NativeRedefiner.redefine(targets.toTypedArray(), dexes.toTypedArray())
         if (rc != 0) {
-            val error = RuntimeException(
-                "${redefinitionFailure(rc)} (JVMTI error $rc) in ${targets.map { it.name }}. " +
-                    "Restart the app to apply this change."
-            )
+            val error = RuntimeException("RedefineClasses failed rc=$rc for ${targets.map { it.name }}")
             logger.warn(error.message ?: "redefine failed", error)
             return error
         }
@@ -271,17 +254,3 @@ object AndroidHotReloadRuntime {
 
 /** The [ReloadResult] of a successful (method-body-only) redefinition on ART. */
 private object AndroidReload : ReloadResult
-
-internal fun redefinitionFailure(jvmtiError: Int): String = when (jvmtiError) {
-    60 -> "The new class file is malformed"
-    62 -> "The new class failed verification"
-    63 -> "A method was added, which this device cannot hot reload"
-    64 -> "A field was added, removed or changed"
-    66 -> "A superclass or an implemented interface changed"
-    67 -> "A method was removed"
-    69 -> "The class name does not match the loaded class"
-    70 -> "The modifiers of a class changed"
-    71 -> "The modifiers of a method changed"
-    79 -> "The class cannot be modified"
-    else -> "RedefineClasses failed"
-}
