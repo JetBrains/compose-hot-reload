@@ -30,6 +30,7 @@ import kotlin.io.path.nameWithoutExtension
 import kotlin.io.path.notExists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
+import kotlin.test.assertEquals
 import kotlin.test.fail
 
 class ModelBuilderTest {
@@ -55,14 +56,43 @@ class ModelBuilderTest {
         checkModel(project, testInfo)
     }
 
+    /**
+     * Released IDE plugins reference `ComposeHotRun` and `ComposeHotDevRun` by name
+     * so they must not be renamed or moved to another package.
+     */
+    @Test
+    fun `test - task classes are stable`() {
+        val project = ProjectBuilder.builder().build()
+        project.withRepositories()
+        project.plugins.apply(KotlinMultiplatformPluginWrapper::class.java)
+        project.plugins.apply(ComposeHotReloadPlugin::class.java)
+        project.kotlinMultiplatformOrNull?.jvm()
+        project.evaluate()
+
+        assertEquals(
+            setOf(
+                "hotRunJvm" to "org.jetbrains.compose.reload.gradle.ComposeHotRun",
+                "hotDevJvm" to "org.jetbrains.compose.reload.gradle.ComposeHotDevRun",
+                /* The compatibility entries for older IDEs */
+                "hotRunJvm" to "org.jetbrains.compose.reload.ComposeHotRun",
+                "hotDevJvm" to "org.jetbrains.compose.reload.ComposeHotDevRun",
+            ),
+            project.buildModel().runTasks.map { it.taskName to it.taskClass }.toSet()
+        )
+    }
+
+    private fun Project.buildModel(): IdeaComposeHotReloadModel {
+        return serviceOf<ToolingModelBuilderRegistry>()
+            .getBuilder(IdeaComposeHotReloadModel::class.java.name)
+            .buildAll(IdeaComposeHotReloadModel::class.java.name, this) as? IdeaComposeHotReloadModel
+            ?: fail("Missing model for $this")
+    }
+
     @OptIn(InternalHotReloadTestApi::class)
     private fun checkModel(project: Project, testInfo: TestInfo) {
         project.evaluate()
 
-        val model = project.serviceOf<ToolingModelBuilderRegistry>()
-            .getBuilder(IdeaComposeHotReloadModel::class.java.name)
-            .buildAll(IdeaComposeHotReloadModel::class.java.name, project)
-            ?: fail("Missing model for ${testInfo.displayName}")
+        val model = project.buildModel()
 
         val actualText = model.toString().testSanitized(project)
 
