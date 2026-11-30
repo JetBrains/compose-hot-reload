@@ -3,6 +3,10 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
  */
 
+@file:OptIn(InternalHotReloadApi::class)
+
+import org.jetbrains.compose.reload.InternalHotReloadApi
+import org.jetbrains.compose.reload.gradle.composeReloadHotReloadAndroidRuntimeMinSdk
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -34,8 +38,7 @@ android {
 
     defaultConfig {
         // JVMTI attach (Debug.attachJvmtiAgent) requires API 28+.
-        // TODO: use composeReloadHotReloadAndroidRuntimeMinSdk when bootstrap is bumped
-        minSdk = 28
+        minSdk = composeReloadHotReloadAndroidRuntimeMinSdk
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
