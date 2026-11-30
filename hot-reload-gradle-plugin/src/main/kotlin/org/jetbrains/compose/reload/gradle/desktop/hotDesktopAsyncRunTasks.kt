@@ -25,7 +25,7 @@ import org.jetbrains.compose.reload.core.destroyWithDescendants
 import org.jetbrains.compose.reload.core.issueNewDebugSessionJvmArguments
 import org.jetbrains.compose.reload.core.leftOr
 import org.jetbrains.compose.reload.gradle.AbstractComposeHotRun
-import org.jetbrains.compose.reload.gradle.ComposeHotDesktopDevRun
+import org.jetbrains.compose.reload.gradle.ComposeHotDevRun
 import org.jetbrains.compose.reload.gradle.ComposeHotReloadRunTask
 import org.jetbrains.compose.reload.gradle.Future
 import org.jetbrains.compose.reload.gradle.composeReloadStderrFile
@@ -153,7 +153,7 @@ internal open class ComposeHotDesktopAsyncRun : DefaultTask(), ComposeHotReloadR
     @Option(option = "className", description = "Provide the name of the class to execute")
     fun className(className: String) {
         runTask?.configure { task ->
-            (task as? ComposeHotDesktopDevRun)?.className?.set(className)
+            (task as? ComposeHotDevRun)?.className?.set(className)
         }
     }
 
@@ -161,7 +161,7 @@ internal open class ComposeHotDesktopAsyncRun : DefaultTask(), ComposeHotReloadR
     @Option(option = "funName", description = "Provide the name of the function to execute")
     fun funName(funName: String) {
         runTask?.configure { task ->
-            (task as? ComposeHotDesktopDevRun)?.funName?.set(funName)
+            (task as? ComposeHotDevRun)?.funName?.set(funName)
         }
     }
 

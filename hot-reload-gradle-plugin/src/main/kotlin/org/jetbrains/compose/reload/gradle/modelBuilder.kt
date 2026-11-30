@@ -41,7 +41,7 @@ private fun AbstractComposeHotRun.toIdeaModel(): IdeaComposeHotRunTask? {
     return IdeaComposeHotRunTask(
         taskName = name,
         taskClass = when (this) {
-            is ComposeHotDesktopDevRun -> ComposeHotDesktopDevRun::class.java.name
+            is ComposeHotDevRun -> ComposeHotDevRun::class.java.name
             is ComposeHotRun -> ComposeHotRun::class.java.name
         },
         targetName = compilation.target.name,
