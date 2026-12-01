@@ -19,7 +19,13 @@ internal object NativeRedefiner {
      * On ART each `dexes[i]` must be a full **DEX** file that redefines exactly `targets[i]`
      * with an unchanged shape (method-body-only change).
      *
+     * With [structurally] the call goes to ART's structural redefinition instead, which also
+     * accepts added methods and fields; it requires [canRedefineStructurally].
+     *
      * @return the JVMTI error code; `0` == `JVMTI_ERROR_NONE` (success).
      */
-    external fun redefine(targets: Array<Class<*>>, dexes: Array<ByteArray>): Int
+    external fun redefine(targets: Array<Class<*>>, dexes: Array<ByteArray>, structurally: Boolean): Int
+
+    /** Whether this ART offers structural redefinition (API 30+). */
+    external fun canRedefineStructurally(): Boolean
 }

@@ -351,6 +351,20 @@ HotReloadAndroidRuntimeMinSdk:
     The minimum Android API level of the 'hot-reload-runtime-android' AAR: JVMTI attach
     (Debug.attachJvmtiAgent) requires API 28. 
 
+AndroidStructuralChangesEnabled:
+  key: compose.reload.android.structuralChangesEnabled
+  type: boolean
+  default: "false"
+  target: [ application ]
+  deliveredTo: [ android ]
+  visibility: experimental
+  documentation: |
+    Reload added methods and fields on Android with ART's structural class redefinition (API 30+).
+    - true: a change which 'RedefineClasses' rejects because a method or a field was added is retried
+      with the structural redefinition.
+    - false (default): such a change fails the reload and requires restarting the application.
+    Experimental: the structural redefinition can abort the application process on some ART versions.
+
 GradleJetBrainsRuntimeProvisioningEnabled:
   key: compose.reload.jbr.gradleProvisioningEnabled
   type: boolean

@@ -14,6 +14,8 @@ import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import org.jetbrains.compose.reload.DelicateHotReloadApi
+import org.jetbrains.compose.reload.ExperimentalHotReloadApi
+import org.jetbrains.compose.reload.core.HotReloadEnvironment
 import org.jetbrains.compose.reload.core.HotReloadProperty
 import org.jetbrains.compose.reload.core.Try
 import org.jetbrains.compose.reload.core.createLogger
@@ -48,7 +50,8 @@ private const val AGENT_SO = "lib$AGENT_LIB.so"
  *  - drive recomposition after a reload ([invalidateGroupsWithKey] / [reloadCompositionState]).
  *
  * Scope: **method-body-only** changes (ART's built-in `RedefineClasses` limit). Added methods
- * and fields are supported where ART offers structural redefinition (API 30+).
+ * and fields are reloaded with ART's structural redefinition (API 30+) when
+ * [HotReloadProperty.AndroidStructuralChangesEnabled] is set.
  *
  * Requirements: a **debuggable** app on API 28+ (JVMTI attach preconditions).
  */
@@ -117,6 +120,7 @@ object AndroidHotReloadRuntime {
         return null
     }
 
+    @OptIn(ExperimentalHotReloadApi::class)
     private fun redefineEach(dexByClassName: Map<String, ByteArray>): Throwable? {
         val loader = composeClassLoader ?: return IllegalStateException("hot reload class loader is not available")
 
@@ -135,12 +139,24 @@ object AndroidHotReloadRuntime {
             dexes.add(dex)
         }
 
-        /* One JVMTI call redefines the whole batch: all classes or none. */
-        val rc = NativeRedefiner.redefine(targets.toTypedArray(), dexes.toTypedArray())
+        /* One JVMTI call redefines the whole batch: all classes or none. Structural redefinition
+           is the fallback for the changes RedefineClasses rejects, never the first attempt. */
+        val classes = targets.toTypedArray()
+        val bytes = dexes.toTypedArray()
+        var rc = NativeRedefiner.redefine(classes, bytes, structurally = false)
+        val canRedefineStructurally = rc in structuralChanges && NativeRedefiner.canRedefineStructurally()
+        if (canRedefineStructurally && HotReloadEnvironment.androidStructuralChangesEnabled) {
+            rc = NativeRedefiner.redefine(classes, bytes, structurally = true)
+        }
         if (rc != 0) {
+            val advice = when {
+                canRedefineStructurally && !HotReloadEnvironment.androidStructuralChangesEnabled ->
+                    "Restart the app to apply this change, or run with " +
+                        "-P${HotReloadProperty.AndroidStructuralChangesEnabled.key}=true to hot reload it."
+                else -> "Restart the app to apply this change."
+            }
             val error = RuntimeException(
-                "${redefinitionFailure(rc)} (JVMTI error $rc) in ${targets.map { it.name }}. " +
-                    "Restart the app to apply this change."
+                "${redefinitionFailure(rc)} (JVMTI error $rc) in ${targets.map { it.name }}. $advice"
             )
             logger.warn(error.message ?: "redefine failed", error)
             return error
@@ -244,10 +260,23 @@ object AndroidHotReloadRuntime {
 /** The [ReloadResult] of a successful (method-body-only) redefinition on ART. */
 private object AndroidReload : ReloadResult
 
+private const val JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED = 63
+private const val JVMTI_ERROR_UNSUPPORTED_REDEFINITION_SCHEMA_CHANGED = 64
+
+/** The changes RedefineClasses rejects and ART's structural redefinition accepts. */
+private val structuralChanges = setOf(
+    JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED,
+    JVMTI_ERROR_UNSUPPORTED_REDEFINITION_SCHEMA_CHANGED,
+)
+
+/**
+ * A readable reason for a JVMTI error code of a class redefinition. The codes are defined in
+ * https://android.googlesource.com/platform/art/+/refs/heads/main/openjdkjvmti/include/jvmti.h
+ */
 internal fun redefinitionFailure(jvmtiError: Int): String = when (jvmtiError) {
     60 -> "The new class file is malformed"
     62 -> "The new class failed verification"
-    63 -> "A method was added, which this device cannot hot reload"
+    63 -> "A method was added"
     64 -> "A field was added, removed or changed"
     66 -> "A superclass or an implemented interface changed"
     67 -> "A method was removed"
