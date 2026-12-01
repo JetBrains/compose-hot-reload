@@ -44,12 +44,12 @@
     },
     {
       "version": "1.12.1",
-      "isDefault": true,
       "minKotlin": "2.2.0",
       "minAgp": "9.1.0"
     },
     {
-      "version": "1.13.0-rc01",
+      "version": "1.13.0",
+      "isDefault": true,
       "minKotlin": "2.2.0",
       "minAgp": "9.1.0"
     },
