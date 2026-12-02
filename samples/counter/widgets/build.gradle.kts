@@ -31,7 +31,7 @@ kotlin {
 
 android {
     compileSdk = 35
-    namespace = "org.jetbrains.compose.reload.sample.widgets"
+    namespace = "org.jetbrains.compose.hot.reload.sample.widgets"
 
     defaultConfig {
         minSdk = 28

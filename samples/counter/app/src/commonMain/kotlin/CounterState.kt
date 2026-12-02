@@ -1,4 +1,4 @@
-package org.jetbrains.compose.reload.sample.counter
+package org.jetbrains.compose.hot.reload.sample.counter
 
 import io.sellmair.evas.State
 
