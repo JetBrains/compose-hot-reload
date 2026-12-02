@@ -5,8 +5,8 @@
 
 pluginManagement {
     plugins {
-        id("org.jetbrains.compose.hot-reload") version "1.4.0-alpha+232"
-        id("org.jetbrains.compose.hot-reload.test") version "1.4.0-alpha+232"
+        id("org.jetbrains.compose.hot-reload") version "1.4.0-alpha01"
+        id("org.jetbrains.compose.hot-reload.test") version "1.4.0-alpha01"
     }
 
     repositories {
