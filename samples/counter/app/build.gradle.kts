@@ -44,10 +44,10 @@ kotlin {
 
 android {
     compileSdk = 35
-    namespace = "org.jetbrains.compose.reload.sample.counter"
+    namespace = "org.jetbrains.compose.hot.reload.sample.counter"
 
     defaultConfig {
-        applicationId = "org.jetbrains.compose.reload.sample.counter"
+        applicationId = "org.jetbrains.compose.hot.reload.sample.counter"
         minSdk = 28
         targetSdk = 35
         versionCode = 1
