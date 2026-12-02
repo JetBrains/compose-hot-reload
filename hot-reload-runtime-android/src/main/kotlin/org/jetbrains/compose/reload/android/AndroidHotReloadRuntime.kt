@@ -197,14 +197,35 @@ object AndroidHotReloadRuntime {
     /**
      * Copies the agent `.so` into [dst], preferring the extracted `nativeLibraryDir` copy and
      * falling back to extracting it from the APK (covers `extractNativeLibs=false` packaging).
+     *
+     * The copy is made **read-only**: Android (observed on API 37) refuses `System.load` of
+     * writable `.so` files ("Attempt to load writable file"). Any previous read-only copy is
+     * deleted first — re-opening it for writing would fail with `EACCES`.
      */
     private fun materializeAgent(context: Context, dst: File): Boolean {
-        val fromDir = File(context.applicationInfo.nativeLibraryDir, AGENT_SO)
-        if (fromDir.exists()) {
-            fromDir.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
-            return true
+        if (dst.exists() && !dst.delete()) {
+            logger.warn("Could not remove previous agent copy: $dst")
+            return false
         }
-        // extractNativeLibs=false: the .so is only inside the APK, uncompressed. Extract it.
+
+        val copied = copyFromNativeLibraryDir(context, dst) || copyFromApk(context, dst)
+        if (!copied) {
+            logger.error("$AGENT_SO not found in nativeLibraryDir or APK")
+            return false
+        }
+        dst.setReadOnly()
+        return true
+    }
+
+    private fun copyFromNativeLibraryDir(context: Context, dst: File): Boolean {
+        val fromDir = File(context.applicationInfo.nativeLibraryDir, AGENT_SO)
+        if (!fromDir.exists()) return false
+        fromDir.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+        return true
+    }
+
+    /** Extracts the `.so` from the APK — the only location when `extractNativeLibs=false`. */
+    private fun copyFromApk(context: Context, dst: File): Boolean {
         val apkPath = context.applicationInfo.sourceDir
         ZipFile(apkPath).use { zip ->
             for (abi in Build.SUPPORTED_ABIS) {
@@ -213,7 +234,6 @@ object AndroidHotReloadRuntime {
                 return true
             }
         }
-        logger.error("$AGENT_SO not found in nativeLibraryDir or APK")
         return false
     }
 }
