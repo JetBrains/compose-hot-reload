@@ -44,21 +44,43 @@ public fun renderSettingsGradleKts(context: ExtensionContext): String = settings
         dependencyResolutionManagementRepositoriesKey(extension.repositories(context))
     }
 
+    settingsGradleKtsExtensions(context).forEach { extension ->
+        headerKey(extension.header(context))
+        pluginManagementKey(extension.pluginManagement(context))
+        pluginManagementPluginsKey(extension.pluginManagementPlugins(context))
+        pluginManagementRepositoriesKey(extension.pluginManagementRepositories(context))
+        pluginsKey(extension.plugins(context))
+        dependencyResolutionManagementKey(extension.dependencyResolutionManagement(context))
+        dependencyResolutionManagementRepositoriesKey(extension.dependencyResolutionManagementRepositories(context))
+        footerKey(extension.footer(context))
+    }
+}
+
+/**
+ * Renders the root 'build.gradle.kts' declaring every plugin version with 'apply false'.
+ *
+ * With versions pinned only in 'pluginManagement.plugins', Gradle resolves each subproject's
+ * plugin set independently: subprojects with *different* plugin sets load the Kotlin Gradle plugin
+ * into multiple classloaders, which Kotlin 2.5+ rejects with a hard build failure
+ * ('checkKotlinGradlePluginConfigurationErrors'). Declaring the versions in the root project instead
+ * makes all subprojects share the root's plugin resolution — the layout the README recommends.
+ */
+@InternalHotReloadTestApi
+public fun renderRootBuildGradleKts(context: ExtensionContext): String = buildString {
+    appendLine("plugins {")
+    settingsGradleKtsExtensions(context).forEach { extension ->
+        extension.pluginManagementPlugins(context)?.trim()?.lines()?.forEach { line ->
+            if (line.isNotBlank()) appendLine("$line apply false")
+        }
+    }
+    appendLine("}")
+}
+
+private fun settingsGradleKtsExtensions(context: ExtensionContext): List<SettingsGradleKtsExtension> {
     val annotationExtensions = context.findRepeatableAnnotations<ExtendSettingsGradleKts>().map { annotation ->
         annotation.extension.newInstance
     }
-    ServiceLoader.load(SettingsGradleKtsExtension::class.java).toList()
-        .plus(annotationExtensions)
-        .forEach { extension ->
-            headerKey(extension.header(context))
-            pluginManagementKey(extension.pluginManagement(context))
-            pluginManagementPluginsKey(extension.pluginManagementPlugins(context))
-            pluginManagementRepositoriesKey(extension.pluginManagementRepositories(context))
-            pluginsKey(extension.plugins(context))
-            dependencyResolutionManagementKey(extension.dependencyResolutionManagement(context))
-            dependencyResolutionManagementRepositoriesKey(extension.dependencyResolutionManagementRepositories(context))
-            footerKey(extension.footer(context))
-        }
+    return ServiceLoader.load(SettingsGradleKtsExtension::class.java).toList().plus(annotationExtensions)
 }
 
 private const val headerKey = "header"
