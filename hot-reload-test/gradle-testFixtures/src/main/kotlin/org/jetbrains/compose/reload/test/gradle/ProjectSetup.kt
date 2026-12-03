@@ -18,9 +18,26 @@ public fun interface ProjectSetupExtension {
     public fun setupProject(fixture: HotReloadTestFixture, context: ExtensionContext)
 }
 
+/*
+ * Whether the fixture's root project is itself one of the modules under test
+ * (no '@BuildGradleKts' paths, or path ':'); otherwise only subprojects are under test.
+ */
+internal val ExtensionContext.isRootTheModuleUnderTest: Boolean
+    get() = findRepeatableAnnotations<BuildGradleKts>()
+        .let { paths -> paths.isEmpty() || paths.any { it.path == ":" } }
+
 internal fun HotReloadTestFixture.setupProject(context: ExtensionContext) {
 
     projectDir.settingsGradleKts.writeText(renderSettingsGradleKts(context))
+
+    /*
+     * When subprojects are under test, declare the plugin versions in the root project
+     * ('apply false') so all subprojects share one plugin classloader. Root-is-module fixtures
+     * apply the versioned plugins in their own 'plugins' block already.
+     */
+    if (!context.isRootTheModuleUnderTest) {
+        projectDir.buildGradleKts.writeText(renderRootBuildGradleKts(context))
+    }
 
     /* Setup build.gradle.kts files */
     val buildGradleKts = renderBuildGradleKts(context)
@@ -38,9 +55,7 @@ internal fun HotReloadTestFixture.setupProject(context: ExtensionContext) {
     }
 
     context.testedAndroidVersion?.let {
-        val rootIsTheModuleUnderTest = context.findRepeatableAnnotations<BuildGradleKts>()
-            .let { paths -> paths.isEmpty() || paths.any { it.path == ":" } }
-        if (rootIsTheModuleUnderTest) {
+        if (context.isRootTheModuleUnderTest) {
             val manifestPath = projectDir.resolve(
                 context.projectMode.foldAndroid(
                     kmp = "src/androidMain/AndroidManifest.xml",
