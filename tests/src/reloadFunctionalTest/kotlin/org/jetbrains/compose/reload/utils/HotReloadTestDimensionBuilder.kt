@@ -216,6 +216,15 @@ class HotReloadTestDimensionBuilder : HotReloadTestDimensionExtension {
             invocationContext.kotlinVersion.version >= KotlinToolingVersion(minKotlin)
         }.toSet()
 
+        /* Drop combos where the chosen Kotlin version requires a newer Gradle than chosen */
+        result = result.filter { invocationContext ->
+            val kotlinDecl = repositoryDeclaredTestDimensions.kotlin.find { declared ->
+                declared.version == invocationContext.kotlinVersion.version.toString()
+            } ?: return@filter true
+            val minGradle = kotlinDecl.minGradle ?: return@filter true
+            compareVersions(invocationContext.gradleVersion.version, minGradle) >= 0
+        }.toSet()
+
         return result.sortedWith(
             compareBy(
                 { it.kotlinVersion.version },
