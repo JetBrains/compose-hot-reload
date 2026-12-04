@@ -15,6 +15,8 @@ import android.os.Handler
 import android.os.Looper
 import dalvik.system.BaseDexClassLoader
 import org.jetbrains.compose.reload.DelicateHotReloadApi
+import org.jetbrains.compose.reload.ExperimentalHotReloadApi
+import org.jetbrains.compose.reload.core.HotReloadEnvironment
 import org.jetbrains.compose.reload.core.HotReloadProperty
 import org.jetbrains.compose.reload.core.Try
 import org.jetbrains.compose.reload.core.createLogger
@@ -49,8 +51,9 @@ private const val AGENT_SO = "lib$AGENT_LIB.so"
  *  - enable Compose hot-reload mode on the application classloader;
  *  - drive recomposition after a reload ([invalidateGroupsWithKey] / [reloadCompositionState]).
  *
- * Scope: **method-body-only** changes (ART's built-in `RedefineClasses` limit). Structural
- * changes are not supported.
+ * Scope: **method-body-only** changes (ART's built-in `RedefineClasses` limit). Added methods
+ * and fields are reloaded with ART's structural redefinition (API 30+) when
+ * [HotReloadProperty.AndroidStructuralChangesEnabled] is set.
  *
  * Requirements: a **debuggable** app on API 28+ (JVMTI attach preconditions).
  */
@@ -123,6 +126,7 @@ object AndroidHotReloadRuntime {
         return null
     }
 
+    @OptIn(ExperimentalHotReloadApi::class)
     private fun redefineEach(dexByClassName: Map<String, ByteArray>): Throwable? {
         val loader = composeClassLoader ?: return IllegalStateException("hot reload class loader is not available")
 
@@ -155,10 +159,25 @@ object AndroidHotReloadRuntime {
         }
         if (targets.isEmpty()) return null
 
-        /* One JVMTI call redefines the whole batch: all classes or none. */
-        val rc = NativeRedefiner.redefine(targets.toTypedArray(), dexes.toTypedArray())
+        /* One JVMTI call redefines the whole batch: all classes or none. Structural redefinition
+           is the fallback for the changes RedefineClasses rejects, never the first attempt. */
+        val classes = targets.toTypedArray()
+        val bytes = dexes.toTypedArray()
+        var rc = NativeRedefiner.redefine(classes, bytes, structurally = false)
+        val canRedefineStructurally = rc in structuralChanges && NativeRedefiner.canRedefineStructurally()
+        if (canRedefineStructurally && HotReloadEnvironment.androidStructuralChangesEnabled) {
+            rc = NativeRedefiner.redefine(classes, bytes, structurally = true)
+        }
         if (rc != 0) {
-            val error = RuntimeException("RedefineClasses failed rc=$rc for ${targets.map { it.name }}")
+            val advice = when {
+                canRedefineStructurally && !HotReloadEnvironment.androidStructuralChangesEnabled ->
+                    "Restart the app to apply this change, or run with " +
+                        "-P${HotReloadProperty.AndroidStructuralChangesEnabled.key}=true to hot reload it."
+                else -> "Restart the app to apply this change."
+            }
+            val error = RuntimeException(
+                "${redefinitionFailure(rc)} (JVMTI error $rc) in ${targets.map { it.name }}. $advice"
+            )
             logger.warn(error.message ?: "redefine failed", error)
             return error
         }
@@ -231,14 +250,35 @@ object AndroidHotReloadRuntime {
     /**
      * Copies the agent `.so` into [dst], preferring the extracted `nativeLibraryDir` copy and
      * falling back to extracting it from the APK (covers `extractNativeLibs=false` packaging).
+     *
+     * The copy is made **read-only**: Android (observed on API 37) refuses `System.load` of
+     * writable `.so` files ("Attempt to load writable file"). Any previous read-only copy is
+     * deleted first — re-opening it for writing would fail with `EACCES`.
      */
     private fun materializeAgent(context: Context, dst: File): Boolean {
-        val fromDir = File(context.applicationInfo.nativeLibraryDir, AGENT_SO)
-        if (fromDir.exists()) {
-            fromDir.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
-            return true
+        if (dst.exists() && !dst.delete()) {
+            logger.warn("Could not remove previous agent copy: $dst")
+            return false
         }
-        // extractNativeLibs=false: the .so is only inside the APK, uncompressed. Extract it.
+
+        val copied = copyFromNativeLibraryDir(context, dst) || copyFromApk(context, dst)
+        if (!copied) {
+            logger.error("$AGENT_SO not found in nativeLibraryDir or APK")
+            return false
+        }
+        dst.setReadOnly()
+        return true
+    }
+
+    private fun copyFromNativeLibraryDir(context: Context, dst: File): Boolean {
+        val fromDir = File(context.applicationInfo.nativeLibraryDir, AGENT_SO)
+        if (!fromDir.exists()) return false
+        fromDir.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+        return true
+    }
+
+    /** Extracts the `.so` from the APK — the only location when `extractNativeLibs=false`. */
+    private fun copyFromApk(context: Context, dst: File): Boolean {
         val apkPath = context.applicationInfo.sourceDir
         ZipFile(apkPath).use { zip ->
             for (abi in Build.SUPPORTED_ABIS) {
@@ -247,10 +287,36 @@ object AndroidHotReloadRuntime {
                 return true
             }
         }
-        logger.error("$AGENT_SO not found in nativeLibraryDir or APK")
         return false
     }
 }
 
 /** The [ReloadResult] of a successful (method-body-only) redefinition on ART. */
 private object AndroidReload : ReloadResult
+
+private const val JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED = 63
+private const val JVMTI_ERROR_UNSUPPORTED_REDEFINITION_SCHEMA_CHANGED = 64
+
+/** The changes RedefineClasses rejects and ART's structural redefinition accepts. */
+private val structuralChanges = setOf(
+    JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED,
+    JVMTI_ERROR_UNSUPPORTED_REDEFINITION_SCHEMA_CHANGED,
+)
+
+/**
+ * A readable reason for a JVMTI error code of a class redefinition. The codes are defined in
+ * https://android.googlesource.com/platform/art/+/refs/heads/main/openjdkjvmti/include/jvmti.h
+ */
+internal fun redefinitionFailure(jvmtiError: Int): String = when (jvmtiError) {
+    60 -> "The new class file is malformed"
+    62 -> "The new class failed verification"
+    63 -> "A method was added"
+    64 -> "A field was added, removed or changed"
+    66 -> "A superclass or an implemented interface changed"
+    67 -> "A method was removed"
+    69 -> "The class name does not match the loaded class"
+    70 -> "The modifiers of a class changed"
+    71 -> "The modifiers of a method changed"
+    79 -> "The class cannot be modified"
+    else -> "RedefineClasses failed"
+}

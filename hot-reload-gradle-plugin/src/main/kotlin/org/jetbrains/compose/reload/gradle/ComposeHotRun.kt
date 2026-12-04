@@ -90,9 +90,12 @@ open class ComposeHotRun : AbstractComposeHotRun() {
 /**
  * Default 'Dev' Run task which will use the 'DevApplication' to display a given composable
  * using the "className" and "funName" properties.
+ *
+ * Note: IDE plugins find this task by the name of this class (`IdeaComposeHotRunTask.taskClass`):
+ * renaming or moving it breaks running `@DevelopmentEntryPoint` functions from released IDEs.
  */
 @UntrackedTask(because = "This task should always run")
-internal open class ComposeHotDesktopDevRun : AbstractComposeHotRun() {
+internal open class ComposeHotDevRun : AbstractComposeHotRun() {
 
     @get:Internal
     internal val className = project.objects.property<String>().value(

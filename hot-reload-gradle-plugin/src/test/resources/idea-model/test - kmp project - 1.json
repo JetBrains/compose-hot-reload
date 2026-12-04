@@ -3,7 +3,7 @@
     "runTasks": [
         {
             "taskName": "hotDevJvm",
-            "taskClass": "org.jetbrains.compose.reload.gradle.ComposeHotDesktopDevRun",
+            "taskClass": "org.jetbrains.compose.reload.gradle.ComposeHotDevRun",
             "targetName": "jvm",
             "compilationName": "dev",
             "sourceSets": [
@@ -16,7 +16,7 @@
         },
         {
             "taskName": "hotDevJvm",
-            "taskClass": "org.jetbrains.compose.reload.ComposeHotDesktopDevRun",
+            "taskClass": "org.jetbrains.compose.reload.ComposeHotDevRun",
             "targetName": "hotDevJvm",
             "compilationName": "dev",
             "sourceSets": [

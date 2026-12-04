@@ -1,4 +1,4 @@
-hotDevJvm (ComposeHotDesktopDevRun)
+hotDevJvm (ComposeHotDevRun)
 hotDevJvmArgfile (desktop.ComposeHotDesktopArgFileTask)
 hotDevJvmAsync (desktop.ComposeHotDesktopAsyncRun)
 hotMcpHeadlessJvmArgfile (desktop.ComposeHotDesktopArgFileTask)

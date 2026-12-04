@@ -3,7 +3,7 @@
  * Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
  */
 
-package org.jetbrains.compose.reload.sample.counter
+package org.jetbrains.compose.hot.reload.sample.counter
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity

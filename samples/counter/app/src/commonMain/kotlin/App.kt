@@ -1,4 +1,4 @@
-package org.jetbrains.compose.reload.sample.counter
+package org.jetbrains.compose.hot.reload.sample.counter
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Button
@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.sp
 import io.sellmair.evas.compose.EvasLaunching
 import io.sellmair.evas.compose.composeValue
 import io.sellmair.evas.set
-import org.jetbrains.compose.reload.sample.widgets.SomeWidget
+import org.jetbrains.compose.hot.reload.sample.widgets.SomeWidget
 
 @Composable
 fun App() {

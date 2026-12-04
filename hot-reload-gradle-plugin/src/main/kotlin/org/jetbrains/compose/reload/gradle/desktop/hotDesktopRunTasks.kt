@@ -17,7 +17,7 @@ import org.jetbrains.compose.reload.core.HotReloadProperty
 import org.jetbrains.compose.reload.core.LaunchMode
 import org.jetbrains.compose.reload.core.issueNewDebugSessionJvmArguments
 import org.jetbrains.compose.reload.gradle.AbstractComposeHotRun
-import org.jetbrains.compose.reload.gradle.ComposeHotDesktopDevRun
+import org.jetbrains.compose.reload.gradle.ComposeHotDevRun
 import org.jetbrains.compose.reload.gradle.ComposeHotRun
 import org.jetbrains.compose.reload.gradle.ErrorMessages
 import org.jetbrains.compose.reload.gradle.Future
@@ -82,7 +82,7 @@ internal val Project.hotRunTasks: Future<Collection<TaskProvider<out AbstractCom
     }
 
     /* Configure the dev run: Expect -DclassName and -DfunName */
-    tasks.withType<ComposeHotDesktopDevRun>().configureEach { task ->
+    tasks.withType<ComposeHotDevRun>().configureEach { task ->
         task.description = "Compose Application Dev Run (Hot Reload enabled) | --className=... --funName=..."
         task.mainClass.set("org.jetbrains.compose.reload.jvm.DevApplication")
         task.args("--className", task.className.string(), "--funName", task.funName.string())
@@ -101,8 +101,8 @@ internal val KotlinTarget.hotRunTask: Future<TaskProvider<ComposeHotRun>?> by fu
     }
 }
 
-internal val KotlinCompilation<*>.hotDevTask: Future<TaskProvider<ComposeHotDesktopDevRun>> by future {
-    project.tasks.register(hotDevTaskName, ComposeHotDesktopDevRun::class.java) { task ->
+internal val KotlinCompilation<*>.hotDevTask: Future<TaskProvider<ComposeHotDevRun>> by future {
+    project.tasks.register(hotDevTaskName, ComposeHotDevRun::class.java) { task ->
         task.compilation.set(this)
     }
 }

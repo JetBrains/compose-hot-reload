@@ -21,6 +21,38 @@
 
 static jvmtiEnv *gJvmti = nullptr;
 
+typedef jvmtiError (*StructurallyRedefineClasses)(jvmtiEnv *, jint, const jvmtiClassDefinition *);
+static StructurallyRedefineClasses gStructurallyRedefine = nullptr;
+static const char *kStructurallyRedefineId = "com.android.art.class.structurally_redefine_classes";
+
+static void DeallocateParams(jvmtiEnv *jvmti, jvmtiParamInfo *params, jint count) {
+    for (jint i = 0; i < count; i++) {
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(params[i].name));
+    }
+    jvmti->Deallocate(reinterpret_cast<unsigned char *>(params));
+}
+
+// ART's extension for structural redefinition (added methods and fields, API 30+). The lookup
+// follows the Android Studio deploy agent:
+// https://android.googlesource.com/platform/tools/base/+/refs/heads/mirror-goog-studio-main/deploy/agent/native/hotswap.cc
+static StructurallyRedefineClasses FindStructurallyRedefine(jvmtiEnv *jvmti) {
+    jint count = 0;
+    jvmtiExtensionFunctionInfo *functions = nullptr;
+    if (jvmti->GetExtensionFunctions(&count, &functions) != JVMTI_ERROR_NONE) return nullptr;
+    StructurallyRedefineClasses found = nullptr;
+    for (jint i = 0; i < count; i++) {
+        if (strcmp(functions[i].id, kStructurallyRedefineId) == 0) {
+            found = reinterpret_cast<StructurallyRedefineClasses>(functions[i].func);
+        }
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions[i].id));
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions[i].short_description));
+        DeallocateParams(jvmti, functions[i].params, functions[i].param_count);
+        jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions[i].errors));
+    }
+    jvmti->Deallocate(reinterpret_cast<unsigned char *>(functions));
+    return found;
+}
+
 // Called by ART when the agent is attached via Debug.attachJvmtiAgent(...).
 extern "C" JNIEXPORT jint JNICALL
 Agent_OnAttach(JavaVM *vm, char *options, void *reserved) {
@@ -39,7 +71,9 @@ Agent_OnAttach(JavaVM *vm, char *options, void *reserved) {
         return JNI_ERR;
     }
     gJvmti = jvmti;
-    LOGI("JVMTI ready; can_redefine_classes acquired");
+    gStructurallyRedefine = FindStructurallyRedefine(jvmti);
+    LOGI("JVMTI ready; can_redefine_classes acquired; structural redefinition %s",
+         gStructurallyRedefine != nullptr ? "available" : "unavailable");
     return JNI_OK;
 }
 
@@ -49,12 +83,17 @@ Agent_OnAttach(JavaVM *vm, char *options, void *reserved) {
 // One JVMTI call redefines the whole batch: all classes or none — the JVMTI
 // contract, which ART keeps by validating every definition before installing
 // anything.
+// `structurally` selects ART's structural redefinition instead of RedefineClasses.
 extern "C" JNIEXPORT jint JNICALL
 Java_org_jetbrains_compose_reload_android_NativeRedefiner_redefine(
-        JNIEnv *env, jobject, jobjectArray targets, jobjectArray dexes) {
+        JNIEnv *env, jobject, jobjectArray targets, jobjectArray dexes, jboolean structurally) {
     if (gJvmti == nullptr) {
         LOGE("redefine called but agent not attached");
         return -1000;
+    }
+    if (structurally && gStructurallyRedefine == nullptr) {
+        LOGE("structural redefinition requested but not available");
+        return -1002;
     }
     jsize count = env->GetArrayLength(targets);
     if (count != env->GetArrayLength(dexes)) {
@@ -82,11 +121,19 @@ Java_org_jetbrains_compose_reload_android_NativeRedefiner_redefine(
                 reinterpret_cast<const unsigned char *>(buffers[static_cast<size_t>(i)]);
     }
 
-    jvmtiError err = gJvmti->RedefineClasses(static_cast<jint>(count), defs.data());
+    jvmtiError err = structurally
+                     ? gStructurallyRedefine(gJvmti, static_cast<jint>(count), defs.data())
+                     : gJvmti->RedefineClasses(static_cast<jint>(count), defs.data());
     for (jsize i = 0; i < count; i++) {
         env->ReleaseByteArrayElements(dex_handles[static_cast<size_t>(i)],
                                       buffers[static_cast<size_t>(i)], JNI_ABORT);
     }
-    LOGI("RedefineClasses(%d) returned %d", count, err);
+    LOGI("%s(%d) returned %d", structurally ? "StructurallyRedefineClasses" : "RedefineClasses",
+         count, err);
     return static_cast<jint>(err);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_jetbrains_compose_reload_android_NativeRedefiner_canRedefineStructurally(JNIEnv *, jobject) {
+    return gStructurallyRedefine != nullptr ? JNI_TRUE : JNI_FALSE;
 }
