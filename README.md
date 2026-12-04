@@ -272,6 +272,13 @@ The task recompiles the changed sources and hot-reloads them into the running ap
 restarting it. The same `reload` task ships changes to every running target, so desktop and Android
 applications can be reloaded together.
 
+To reload automatically every time you save a source file, start the session with `--auto` (or
+`--autoReload`) instead:
+
+```shell
+./gradlew :app:hotRunAndroid --auto
+```
+
 The application's hot reload logs are available via `adb logcat -s ComposeHotReload`.
 
 ### Current limitations
@@ -279,15 +286,11 @@ The application's hot reload logs are available via `adb logcat -s ComposeHotRel
 - **Method-body changes only.** The Android runtime can only redefine the bodies of existing
   methods. Structural changes — adding or removing methods or fields, changing signatures or class
   hierarchies — cannot be hot-reloaded; restart the app to pick them up.
-- **No new classes.** Edits that add a class are rejected with an error — including edits that only
-  introduce a new lambda, which compiles to a new class. Revert the change or restart the app.
 - **`remember` state resets.** Every Android reload rebuilds the whole composition, so state held
   in `remember { … }` is lost; state held outside the composition (e.g. in `ViewModel`s or
   singletons) survives. Use the [runtime API](docs/Known_limitations.md) hooks to reset or restore
   state explicitly after a reload.
-- **Explicit reload mode only.** The `--auto`/`--autoReload` arguments, the DevTools window, and
-  the MCP server apply to the desktop (JVM) target only. Reload Android apps with the `reload`
-  Gradle task.
+- **No DevTools window or MCP server.** Both apply to the desktop (JVM) target only.
 - **Compose Multiplatform resources are not reloaded.** Changes to resources in
   `composeResources` (strings, images, fonts, …) are not picked up; restart the app to see them.
 - **No reload effects.** The visual reload effects available on the desktop target are not shown
