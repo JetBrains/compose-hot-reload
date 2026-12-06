@@ -5,7 +5,7 @@
 
 pluginManagement {
     plugins {
-        id("org.jetbrains.compose.hot-reload") version "1.4.0-alpha+232"
+        id("org.jetbrains.compose.hot-reload") version "1.4.0-alpha+233"
     }
 
     repositories {
@@ -25,7 +25,7 @@ pluginManagement {
 }
 
 plugins {
-    id("org.jetbrains.compose.hot-reload.test.jbr-resolver-convention") version "1.4.0-alpha+232"
+    id("org.jetbrains.compose.hot-reload.test.jbr-resolver-convention") version "1.4.0-alpha+233"
 }
 
 dependencyResolutionManagement {
