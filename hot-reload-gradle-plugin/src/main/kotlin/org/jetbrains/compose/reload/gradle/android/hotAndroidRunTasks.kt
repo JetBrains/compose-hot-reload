@@ -41,6 +41,7 @@ import java.util.concurrent.CountDownLatch
 import javax.inject.Inject
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createParentDirectories
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.writeLines
 
 /**
@@ -80,6 +81,8 @@ private val KotlinJvmAndroidCompilation.hotAndroidRunTask: Future<TaskProvider<C
 
         task.adbExecutable.set(androidComponents.sdkComponents.adb)
         task.pidFile.set(project.layout.file(project.provider { compilation.pidFile.get().asFile }))
+
+        task.pendingRequestFile.set(snapshotTask.flatMap { it.pendingRequestFile })
 
         /* The applicationId 'install<Variant>' installs */
         task.applicationId.set(project.hotAndroidApplicationId(compilation.name))
@@ -135,6 +138,9 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
 
     @get:Internal
     val pidFile: RegularFileProperty = project.objects.fileProperty()
+
+    @get:Internal
+    val pendingRequestFile: RegularFileProperty = project.objects.fileProperty()
 
     @get:Internal
     val deviceSerial: Property<String> = project.objects.property<String>()
@@ -217,6 +223,10 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
             runCatching { collectApkClassNames() }
                 .onFailure { logger.warn("Could not collect the APK's class names: $it") }
 
+            if (runCatching { pendingRequestFile.get().asFile.toPath().deleteIfExists() }.getOrDefault(false)) {
+                logger.lifecycle("Compose Hot Reload (Android): cleared the previous session's pending reloads")
+            }
+
             val separator = "________________________________________________________________________________________________"
             val reloadTaskPath = projectPath.get().trimEnd(':') + ":reload"
             logger.quiet(
@@ -242,6 +252,7 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
             runCatching { adb(adb, serial, "shell", "am", "force-stop", appId) }
             runCatching { adb(adb, serial, "reverse", "--remove", "tcp:$port") }
             runCatching { pidFilePath.deleteMyPidFileIfExists(pidInfo) }
+            runCatching { pendingRequestFile.orNull?.asFile?.toPath()?.deleteIfExists() }
             server.close()
         }
     }
