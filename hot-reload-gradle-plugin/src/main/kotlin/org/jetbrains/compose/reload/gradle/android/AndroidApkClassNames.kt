@@ -10,8 +10,8 @@ import java.util.zip.ZipFile
 
 /**
  * The class names inside an APK (its 'classes*.dex' entries) — the names the installed app
- * actually has. The reload task validates its payload against them: the device can only
- * *redefine* classes, so a shipped name absent from the APK could not be applied there.
+ * actually has. The reload task validates its payload against them: a shipped name absent from
+ * the APK has to be a class the reload adds.
  */
 internal object AndroidApkClassNames {
 

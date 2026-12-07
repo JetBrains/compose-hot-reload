@@ -181,7 +181,7 @@ abstract class ComposeHotAndroidSnapshotTask : DefaultTask(), ComposeHotReloadOt
                     changedClasses.remove(className)
                     addedClasses.remove(className)
                 }
-                /* New jar entries are new classes: the sender rejects them (cannot be redefined on the device). */
+                /* New jar entries are new classes: the sender ships them to be defined on the device. */
                 is ZipFileChange.Added -> addedClasses.add(className)
                 /* An added class stays in the new set even when later modified (still not in the APK). */
                 else -> if (className !in addedClasses) changedClasses.add(className)
