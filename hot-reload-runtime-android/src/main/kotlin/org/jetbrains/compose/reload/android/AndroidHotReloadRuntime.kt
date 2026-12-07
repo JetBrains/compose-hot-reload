@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import dalvik.system.BaseDexClassLoader
 import org.jetbrains.compose.reload.DelicateHotReloadApi
 import org.jetbrains.compose.reload.ExperimentalHotReloadApi
 import org.jetbrains.compose.reload.core.HotReloadEnvironment
@@ -31,6 +32,7 @@ import org.jetbrains.compose.reload.shared.executeAfterHotReloadListeners
 import org.jetbrains.compose.reload.shared.invalidateGroupsWithKey
 import org.jetbrains.compose.reload.shared.reloadCompositionState
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 
 internal const val LOG_TAG = "ComposeHotReload"
@@ -68,6 +70,9 @@ object AndroidHotReloadRuntime {
      */
     @Volatile
     private var composeClassLoader: ClassLoader? = null
+    @Volatile
+    private var newClassesDir: File? = null
+    private val newClassesBatch = AtomicInteger()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** `true` once [initialize] has attached the agent and enabled Compose hot-reload mode. */
@@ -89,6 +94,7 @@ object AndroidHotReloadRuntime {
         val appContext = context.applicationContext
         val loader = appContext.classLoader
         composeClassLoader = loader
+        newClassesDir = File(appContext.codeCacheDir, "compose-hot-reload").apply { deleteRecursively() }
         val attached = attachAgent(appContext)
         if (!attached) {
             logger.warn("Agent not attached; hot reload inactive")
@@ -102,13 +108,16 @@ object AndroidHotReloadRuntime {
     }
 
     /**
-     * Applies a batch of DEX redefinitions ([dexByClassName]: fully-qualified class name -> DEX
-     * bytes redefining exactly that class) as one all-or-nothing JVMTI call, then performs a single
-     * composition reload and fires the after-reload hooks on the main thread.
+     * Applies a reload batch ([dexByClassName]: fully-qualified class name -> DEX bytes of exactly
+     * that class): adds the classes the app does not have yet to its class loader and redefines the
+     * others as one all-or-nothing JVMTI call, then performs a single composition reload and fires
+     * the after-reload hooks on the main thread.
      */
-    fun redefineAll(reloadRequestId: OrchestrationMessageId, dexByClassName: Map<String, ByteArray>): Throwable? {
-        if (!initialized) return IllegalStateException("redefineAll called before initialize()")
-        val error = redefineEach(dexByClassName)
+    fun handleReloadRequest(
+        reloadRequestId: OrchestrationMessageId, dexByClassName: Map<String, ByteArray>,
+    ): Throwable? {
+        if (!initialized) return IllegalStateException("handleReloadRequest called before initialize()")
+        val error = applyChanges(dexByClassName)
         if (error != null) {
             runOnMain { fireAfterHotReload(reloadRequestId, error.toRight()) }
             return error
@@ -121,23 +130,37 @@ object AndroidHotReloadRuntime {
     }
 
     @OptIn(ExperimentalHotReloadApi::class)
-    private fun redefineEach(dexByClassName: Map<String, ByteArray>): Throwable? {
+    private fun applyChanges(dexByClassName: Map<String, ByteArray>): Throwable? {
         val loader = composeClassLoader ?: return IllegalStateException("hot reload class loader is not available")
 
         /* Resolve every target first: a class that cannot be resolved must fail the batch before
            anything is submitted to JVMTI. */
         val targets = ArrayList<Class<*>>(dexByClassName.size)
         val dexes = ArrayList<ByteArray>(dexByClassName.size)
+        val newClasses = LinkedHashMap<String, ByteArray>()
         for ((className, dex) in dexByClassName) {
             val target = try {
                 Class.forName(className, false, loader)
+            } catch (_: ClassNotFoundException) {
+                newClasses[className] = dex
+                continue
             } catch (t: Throwable) {
-                logger.warn("redefineAll: class not found: $className", t)
+                logger.warn("handleReloadRequest: class not found: $className", t)
                 return t
             }
             targets.add(target)
             dexes.add(dex)
         }
+
+        if (newClasses.isNotEmpty()) {
+            try {
+                addNewClassesToAppClassloader(loader, newClasses)
+            } catch (t: Throwable) {
+                logger.warn("handleReloadRequest: failed to add new classes: ${newClasses.keys}", t)
+                return t
+            }
+        }
+        if (targets.isEmpty()) return null
 
         /* One JVMTI call redefines the whole batch: all classes or none. Structural redefinition
            is the fallback for the changes RedefineClasses rejects, never the first attempt. */
@@ -162,6 +185,21 @@ object AndroidHotReloadRuntime {
             return error
         }
         return null
+    }
+
+    private fun addNewClassesToAppClassloader(loader: ClassLoader, dexByClassName: Map<String, ByteArray>) {
+        val root = checkNotNull(newClassesDir) { "hot reload dex directory is not available" }
+        val dir = File(root, newClassesBatch.incrementAndGet().toString()).apply { mkdirs() }
+        val dexFiles = dexByClassName.map { (className, dex) ->
+            File(dir, "$className.dex").apply {
+                writeBytes(dex)
+                /* Android 14 and later refuse to load a writable dex file. */
+                setReadOnly()
+            }
+        }
+        BaseDexClassLoader::class.java.getDeclaredMethod("addDexPath", String::class.java)
+            .invoke(loader, dexFiles.joinToString(File.pathSeparator) { it.absolutePath })
+        logger.info("Added new classes to the app class loader: ${dexByClassName.keys}")
     }
 
     /** Fires after-reload hooks (see `hot-reload-runtime-api`). */

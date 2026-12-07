@@ -28,7 +28,7 @@ import org.jetbrains.compose.reload.orchestration.sendAsync
  * On device, the app connects as an [OrchestrationClientRole.Application] to `localhost:port`,
  * which is forwarded to the orchestration server on the host via `adb reverse tcp:port tcp:port`.
  * It listens for [ReloadDexRequest] messages carrying DEX bytes per class, applies them through
- * [AndroidHotReloadRuntime.redefineAll], and replies with a [ReloadClassesResult] correlated by
+ * [AndroidHotReloadRuntime.handleReloadRequest], and replies with a [ReloadClassesResult] correlated by
  * `reloadRequestId`.
  */
 object OrchestrationConnection {
@@ -55,7 +55,7 @@ object OrchestrationConnection {
         launchTask("ReloadDexRequest listener") {
             client.messages.withType<ReloadDexRequest>().collect { request ->
                 logger.info("Received ReloadDexRequest for ${request.dexByClassName.keys}")
-                val error = AndroidHotReloadRuntime.redefineAll(request.messageId, request.dexByClassName)
+                val error = AndroidHotReloadRuntime.handleReloadRequest(request.messageId, request.dexByClassName)
                 if (error == null) {
                     client.sendAsync(ReloadClassesResult(request.messageId, true))
                 } else {
