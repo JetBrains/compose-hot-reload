@@ -75,6 +75,26 @@ class ComposeHotAndroidRunTasksTest {
     }
 
     @Test
+    fun `test - auto reload - disabled by default`() {
+        val project = androidProject(AndroidProjectKind.Kmp)
+        project.evaluate()
+
+        val runTask = project.tasks.withType<ComposeHotAndroidRunTask>().getByName("hotRunAndroid")
+
+        assertEquals(false, runTask.isAutoReloadEnabled.get())
+    }
+
+    @Test
+    fun `test - auto reload - builds from the root project directory`() {
+        val project = androidProject(AndroidProjectKind.Kmp)
+        project.evaluate()
+
+        val runTask = project.tasks.withType<ComposeHotAndroidRunTask>().getByName("hotRunAndroid")
+
+        assertEquals(project.rootDir, runTask.rootDirectory.get().asFile)
+    }
+
+    @Test
     fun `test - applicationId`() {
         val project = androidProject(AndroidProjectKind.Kmp)
         project.evaluate()
