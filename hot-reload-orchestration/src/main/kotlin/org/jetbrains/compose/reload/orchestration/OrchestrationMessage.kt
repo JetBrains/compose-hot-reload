@@ -21,6 +21,7 @@ import java.io.File
 import java.io.Serializable
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.nio.file.Path
 import kotlin.uuid.ExperimentalUuidApi
 
 @OptIn(ExperimentalUuidApi::class)
@@ -60,13 +61,15 @@ internal constructor() : OrchestrationPackage(), Serializable {
          * @return true: If the request is applicable to the current application, given
          * the provided constraints ([pidFile], [pid])
          */
-        public fun isApplicable(): Boolean {
+        public fun isApplicable(): Boolean = isApplicable(HotReloadEnvironment.pidFile, currentProcessId())
+
+        public fun isApplicable(toPidFile: Path?, toPid: Long = currentProcessId()): Boolean {
             if (pidFile != null) {
-                return HotReloadEnvironment.pidFile?.toFile()?.absoluteFile == pidFile.absoluteFile
+                return toPidFile?.toFile()?.absoluteFile == pidFile.absoluteFile
             }
 
             if (pid != null) {
-                return pid == currentProcessId()
+                return pid == toPid
             }
 
             return true

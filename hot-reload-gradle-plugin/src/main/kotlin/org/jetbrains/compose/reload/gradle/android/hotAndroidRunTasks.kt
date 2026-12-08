@@ -8,6 +8,7 @@ package org.jetbrains.compose.reload.gradle.android
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import org.gradle.api.DefaultTask
 import org.gradle.api.Project
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.MapProperty
@@ -22,21 +23,33 @@ import org.gradle.kotlin.dsl.property
 import org.jetbrains.compose.reload.InternalHotReloadApi
 import org.jetbrains.compose.reload.core.HOT_RELOAD_VERSION
 import org.jetbrains.compose.reload.core.HotReloadProperty
+import org.jetbrains.compose.reload.core.JavaHome
 import org.jetbrains.compose.reload.core.PidFileInfo
 import org.jetbrains.compose.reload.core.deleteMyPidFileIfExists
 import org.jetbrains.compose.reload.core.getBlocking
 import org.jetbrains.compose.reload.core.getOrThrow
 import org.jetbrains.compose.reload.core.invokeOnFinish
+import org.jetbrains.compose.reload.core.invokeOnValue
+import org.jetbrains.compose.reload.core.withType
 import org.jetbrains.compose.reload.core.writePidFile
 import org.jetbrains.compose.reload.gradle.ComposeHotReloadRunTask
 import org.jetbrains.compose.reload.gradle.Future
+import org.jetbrains.compose.reload.gradle.composeReloadDevToolsEnabled
+import org.jetbrains.compose.reload.gradle.composeReloadIdeaComposeHotReload
+import org.jetbrains.compose.reload.gradle.desktop.composeHotReloadDevToolsConfiguration
 import org.jetbrains.compose.reload.gradle.forAllAndroidCompilations
 import org.jetbrains.compose.reload.gradle.future
+import org.jetbrains.compose.reload.gradle.orchestrationListenerPortEnvironmentVariables
+import org.jetbrains.compose.reload.gradle.orchestrationListenerPortSystemProperties
 import org.jetbrains.compose.reload.gradle.pidFile
 import org.jetbrains.compose.reload.gradle.runBuildDirectory
+import org.jetbrains.compose.reload.gradle.runBuildFile
 import org.jetbrains.compose.reload.gradle.projectFuture
+import org.jetbrains.compose.reload.orchestration.OrchestrationMessage.ShutdownRequest
+import org.jetbrains.compose.reload.orchestration.connectOrchestrationListeners
 import org.jetbrains.compose.reload.orchestration.startOrchestrationServer
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinJvmAndroidCompilation
+import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import javax.inject.Inject
 import kotlin.io.path.createDirectories
@@ -49,11 +62,14 @@ import kotlin.io.path.writeLines
  * while the orchestration server runs on the **host**. The task therefore:
  *  1. starts a host orchestration server and records its port in the compilation's pid file (so the
  *     separate [ComposeHotAndroidReloadTask] can discover it via `pidFileOrchestrationPort`);
- *  2. bridges the device to that server with `adb reverse tcp:PORT tcp:PORT`;
- *  3. launches the (already installed) app, handing it the port and the delivered
+ *  2. connects the server to the tooling (e.g. the IDE) awaiting the session (see 'OrchestrationListener'),
+ *     and launches the headless devtools, which answers the IDE's reload requests (see 'hotAndroidDevTools.kt');
+ *  3. bridges the device to that server with `adb reverse tcp:PORT tcp:PORT`;
+ *  4. launches the (already installed) app, handing it the port and the delivered
  *     [HotReloadProperty]s via `am start` extras; the app's 'HotReloadInitProvider' bridges them
  *     into system properties, so 'HotReloadEnvironment' reads work on Android like anywhere else;
- *  4. blocks, keeping the server alive for the session, and tears the bridge down on stop.
+ *  5. blocks, keeping the server alive for the session, and tears the bridge down on stop
+ *     (Ctrl-C, or a [ShutdownRequest], e.g. by the IDE).
  *
  * Installation itself is delegated to AGP's `install<Variant>` task (a task dependency).
  */
@@ -72,6 +88,7 @@ private val KotlinJvmAndroidCompilation.hotAndroidRunTask: Future<TaskProvider<C
 
     project.tasks.register(compilation.hotAndroidRunTaskName, ComposeHotAndroidRunTask::class.java) { task ->
         task.description = "Runs the Android app with Compose Hot Reload enabled"
+        task.compilation.set(compilation)
 
         /* Let AGP build & install the APK first (e.g. 'installDebug'). */
         task.dependsOn("install" + compilation.name.replaceFirstChar { it.uppercase() })
@@ -102,6 +119,17 @@ private val KotlinJvmAndroidCompilation.hotAndroidRunTask: Future<TaskProvider<C
         /* The 'HotReloadProperty's to deliver to the app via launch extras (see 'HotReloadInitProvider') */
         task.propertiesToDeliver.set(project.hotAndroidPropertiesToDeliver())
 
+        /* The tooling (e.g. the IDE) awaiting a connection from the session's orchestration server */
+        task.orchestrationListeners.putAll(project.orchestrationListenerPortSystemProperties())
+        task.orchestrationListeners.putAll(project.orchestrationListenerPortEnvironmentVariables())
+
+        /* The devtools, which answers the IDE's reload requests (see 'hotAndroidDevTools.kt'): IDE builds only */
+        if (project.composeReloadIdeaComposeHotReload && project.composeReloadDevToolsEnabled) {
+            task.devToolsClasspath.from(project.composeHotReloadDevToolsConfiguration)
+        }
+        task.devToolsProperties.set(project.hotAndroidDevToolsProperties(compilation.hotAndroidReloadTaskName))
+        task.devToolsLogFile.set(compilation.runBuildFile("devtools.log"))
+
         /* Where this session's APK class names are written (see 'collectApkClassNames'). */
         task.apkClassNamesFile.set(
             compilation.runBuildDirectory("classpath").map { it.file(APK_CLASS_NAMES_FILE) }
@@ -130,6 +158,11 @@ private fun Project.hotAndroidPropertiesToDeliver(): Provider<Map<String, String
 @InternalHotReloadApi
 abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask {
 
+    /** The compilation of the hot variant: for the IDE model, which is built at configuration time */
+    @Transient
+    @get:Internal
+    internal val compilation: Property<KotlinJvmAndroidCompilation> = project.objects.property<KotlinJvmAndroidCompilation>()
+
     @get:Internal
     val adbExecutable: RegularFileProperty = project.objects.fileProperty()
 
@@ -155,6 +188,28 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     /** The [HotReloadProperty]s to deliver to the app as launch extras. */
     @get:Internal
     val propertiesToDeliver: MapProperty<String, String> = project.objects.mapProperty(String::class.java, String::class.java)
+
+    /**
+     * The tooling (e.g. the IDE) awaiting a connection from the session's orchestration server:
+     * the 'compose.reload.orchestration.listener.port.<port>' system properties and environment variables.
+     */
+    @get:Internal
+    val orchestrationListeners: MapProperty<String, String> = project.objects.mapProperty(String::class.java, String::class.java)
+
+    /**
+     * The classpath of the devtools, which answers the IDE's reload requests (see 'hotAndroidDevTools.kt'):
+     * empty unless the build is launched by the IDE.
+     */
+    @get:Internal
+    val devToolsClasspath: ConfigurableFileCollection = project.objects.fileCollection()
+
+    /** The devtools properties known at configuration time (see 'hotAndroidDevToolsProperties'). */
+    @get:Internal
+    val devToolsProperties: MapProperty<String, String> = project.objects.mapProperty(String::class.java, String::class.java)
+
+    /** Where the devtools' output goes. */
+    @get:Internal
+    val devToolsLogFile: RegularFileProperty = project.objects.fileProperty()
 
     /** Where this session writes the class names of the packaged hot APKs (the reload validates against them). */
     @get:Internal
@@ -193,11 +248,28 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
         server.invokeOnFinish { latch.countDown() }
         getCancellationToken().addCallback { latch.countDown() }
 
+        /* Tooling ends the session with a 'ShutdownRequest' (e.g. the IDE, once it starts another one) */
+        val shutdownListener = server.messages.withType<ShutdownRequest>().invokeOnValue { request ->
+            if (!request.isApplicable(pidFilePath)) return@invokeOnValue
+            logger.lifecycle("Compose Hot Reload (Android): shutdown requested (${request.reason})")
+            latch.countDown()
+        }
+
+        var devTools: HotAndroidDevTools? = null
+
         try {
-            /* 3. Bridge the device's localhost:PORT to the host server. */
+            /* 3. Connect the tooling awaiting the session before the app is launched: it observes the whole session. */
+            server.connectOrchestrationListeners(orchestrationListeners.get())
+
+            /* The devtools answers the IDE's reload requests */
+            devTools = runCatching { startDevTools(port, pidFilePath) }
+                .onFailure { logger.warn("Compose Hot Reload (Android): reloading from the IDE is unavailable: $it") }
+                .getOrNull()
+
+            /* 4. Bridge the device's localhost:PORT to the host server. */
             adb(adb, serial, "reverse", "tcp:$port", "tcp:$port")
 
-            /* 4. Launch the (already installed) app, handing it the port and the tunable
+            /* 5. Launch the (already installed) app, handing it the port and the tunable
                   'HotReloadProperty's; the app's 'HotReloadInitProvider' bridges the extras into
                   system properties. */
             val component = resolveLaunchComponent(adb, serial, appId)
@@ -245,16 +317,39 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
                 }
             )
 
-            /* 5. Keep the server alive until the build is cancelled (Ctrl-C) or the server stops. */
+            /* 6. Keep the server alive until the build is cancelled (Ctrl-C), a shutdown is requested, or the server stops. */
             latch.await()
         } finally {
+            shutdownListener.dispose()
+
             /* The session is over: stop the app too. */
             runCatching { adb(adb, serial, "shell", "am", "force-stop", appId) }
             runCatching { adb(adb, serial, "reverse", "--remove", "tcp:$port") }
             runCatching { pidFilePath.deleteMyPidFileIfExists(pidInfo) }
             runCatching { pendingRequestFile.orNull?.asFile?.toPath()?.deleteIfExists() }
             server.close()
+            devTools?.stop()
         }
+    }
+
+    /**
+     * Launches the devtools (headless) as a client of the session's orchestration server, when the IDE
+     * awaits the session; see 'hotAndroidDevTools.kt'.
+     */
+    private fun startDevTools(orchestrationPort: Int, pidFile: Path): HotAndroidDevTools? {
+        if (orchestrationListeners.get().isEmpty()) return null
+        val classpath = devToolsClasspath.files
+        if (classpath.isEmpty()) return null
+
+        val javaHome = JavaHome.current()
+        val command = hotAndroidDevToolsCommand(
+            javaExecutable = javaHome.javaExecutable,
+            classpath = classpath,
+            properties = devToolsProperties.get() +
+                hotAndroidDevToolsSessionProperties(orchestrationPort, pidFile, javaHome.path),
+        )
+
+        return HotAndroidDevTools.start(command, devToolsLogFile.get().asFile, logger)
     }
 
     private fun collectApkClassNames() {
