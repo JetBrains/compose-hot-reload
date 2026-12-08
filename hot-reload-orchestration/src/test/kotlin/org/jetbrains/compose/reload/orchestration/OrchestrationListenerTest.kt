@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025 JetBrains s.r.o. and Compose Hot Reload contributors.
+ * Copyright 2024-2026 JetBrains s.r.o. and Compose Hot Reload contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
  */
 
@@ -103,6 +103,29 @@ class OrchestrationListenerTest {
 
             assertTrue(client.isStopped(), "Expected client to be stopped when listener is closed")
             await("Client Closed") { client.await() }
+        }
+    }
+
+    @Test
+    fun `test - connect listeners from properties`() = runTest {
+        val listener = startOrchestrationListener(OrchestrationClientRole.Tooling)
+        val server = startOrchestrationServer()
+
+        server.connectOrchestrationListeners(
+            mapOf(
+                "unrelated.property" to "true",
+                orchestrationListenerPortProperty(listener.port.awaitOrThrow()) to "true",
+            )
+        )
+
+        val client = await("Client Connection") {
+            listener.connections.receive().getOrThrow()
+        }
+
+        await("Server: Client State") {
+            server.states.get(OrchestrationConnectionsState).await { state ->
+                setOf(client.clientId) == state.connections.map { it.clientId }.toSet()
+            }
         }
     }
 }

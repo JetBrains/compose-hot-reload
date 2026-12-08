@@ -1,0 +1,17 @@
+{
+    "version": "<HOT_RELOAD_VERSION>",
+    "runTasks": [
+        {
+            "taskName": "hotRun",
+            "taskClass": "org.jetbrains.compose.reload.gradle.android.ComposeHotAndroidRunTask",
+            "targetName": "",
+            "compilationName": "composeHotReload",
+            "sourceSets": [
+                "composeHotReload",
+                "main"
+            ],
+            "argFile": null,
+            "argFileTaskName": null
+        }
+    ]
+}

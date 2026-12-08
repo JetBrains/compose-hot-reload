@@ -12,6 +12,7 @@ import org.gradle.tooling.provider.model.ToolingModelBuilder
 import org.gradle.tooling.provider.model.ToolingModelBuilderRegistry
 import org.jetbrains.compose.reload.core.HOT_RELOAD_VERSION
 import org.jetbrains.compose.reload.core.withClosure
+import org.jetbrains.compose.reload.gradle.android.ComposeHotAndroidRunTask
 import org.jetbrains.compose.reload.gradle.idea.IdeaComposeHotReloadModel
 import org.jetbrains.compose.reload.gradle.idea.IdeaComposeHotRunTask
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
@@ -25,13 +26,20 @@ internal class IdeaComposeHotReloadModelBuilder : ToolingModelBuilder {
     override fun canBuild(modelName: String): Boolean = modelName == IdeaComposeHotReloadModel::class.java.name
 
     override fun buildAll(modelName: String, project: Project): IdeaComposeHotReloadModel {
+        val desktopRunTasks = project.tasks.withType<AbstractComposeHotRun>().mapNotNull { task ->
+            task.toIdeaModel()
+        }.flatMap { runTaskModel ->
+            listOfNotNull(runTaskModel, runTaskModel.compatVersion())
+        }
+
+        val androidRunTasks = project.tasks.withType<ComposeHotAndroidRunTask>().mapNotNull { task ->
+            task.toIdeaModel()
+        }
+
         return IdeaComposeHotReloadModel(
             version = HOT_RELOAD_VERSION,
-            runTasks = project.tasks.withType<AbstractComposeHotRun>().mapNotNull { task ->
-                task.toIdeaModel()
-            }.flatMap { runTaskModel ->
-                listOfNotNull(runTaskModel, runTaskModel.compatVersion())
-            })
+            runTasks = desktopRunTasks + androidRunTasks
+        )
     }
 }
 
@@ -46,13 +54,31 @@ private fun AbstractComposeHotRun.toIdeaModel(): IdeaComposeHotRunTask? {
         },
         targetName = compilation.target.name,
         compilationName = compilation.name,
-        sourceSets = compilation.allKotlinSourceSets.map { it.name } +
-            compilation.associatedCompilations.withClosure<KotlinCompilation<*>> { it.associatedCompilations }
-                .flatMap { it.allKotlinSourceSets }.map { it.name },
+        sourceSets = compilation.ideaSourceSets,
         argFile = argFile.orNull?.asFile?.toPath(),
         argFileTaskName = this@toIdeaModel.argFileTaskName.orNull,
     )
 }
+
+private fun ComposeHotAndroidRunTask.toIdeaModel(): IdeaComposeHotRunTask? {
+    val compilation = compilation.orNull ?: return null
+
+    return IdeaComposeHotRunTask(
+        taskName = name,
+        taskClass = ComposeHotAndroidRunTask::class.java.name,
+        targetName = compilation.target.name,
+        compilationName = compilation.name,
+        sourceSets = compilation.ideaSourceSets,
+    )
+}
+
+/**
+ * The source sets of the compilation, including the ones of its associated compilations.
+ */
+private val KotlinCompilation<*>.ideaSourceSets: List<String>
+    get() = allKotlinSourceSets.map { it.name } +
+        associatedCompilations.withClosure<KotlinCompilation<*>> { it.associatedCompilations }
+            .flatMap { it.allKotlinSourceSets }.map { it.name }
 
 /**
  * Version for older IDE plugins which do not yet handle the new package (compose.reload.gradle)

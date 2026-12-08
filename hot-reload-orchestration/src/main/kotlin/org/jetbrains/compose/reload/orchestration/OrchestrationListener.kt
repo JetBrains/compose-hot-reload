@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025 JetBrains s.r.o. and Compose Hot Reload contributors.
+ * Copyright 2024-2026 JetBrains s.r.o. and Compose Hot Reload contributors.
  * Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE file.
  */
 
@@ -120,32 +120,42 @@ public suspend fun OrchestrationListener.toJvmArg(): String {
 @InternalHotReloadApi
 public fun OrchestrationServer.connectAllOrchestrationListeners() {
     try {
-        (System.getProperties() + System.getenv()).entries.distinctBy { (key, _) -> key }.forEach { (key, value) ->
-            if (key !is String) return@forEach
-            if (value !is String) return@forEach
-            if (!key.startsWith(OrchestrationListenerPortPropertyPrefix)) return@forEach
-            val port = key.removePrefix(OrchestrationListenerPortPropertyPrefix).toIntOrNull() ?: return@forEach
-            val suspend = value.toBooleanStrictOrNull() ?: return@forEach
-
-
-            try {
-                val task = launchTask {
-                    logger.debug("Connecting to orchestration listener on port $port, suspend=$suspend")
-                    if (!connectClient(port)) {
-                        logger.error("Failed to connect to orchestration listener on port $port")
-                    }
-                }
-
-                if (suspend) {
-                    task.getBlocking(suspendTimeoutDuration)
-                }
-            } catch (t: Throwable) {
-                logger.error("Failed to connect to orchestration listener on port $port", t)
-            }
-
-        }
+        connectOrchestrationListeners(System.getProperties() + System.getenv())
     } catch (t: Throwable) {
         logger.error("Failed to connect to orchestration listeners", t)
+    }
+}
+
+/**
+ * Will ensure to connect to all deferred clients that are waiting for a connection and are listed in
+ * [properties] (see [OrchestrationListenerPortPropertyPrefix]); e.g. the environment of a build
+ * running the orchestration server itself.
+ */
+@InternalHotReloadApi
+public fun OrchestrationServer.connectOrchestrationListeners(properties: Map<*, *>) {
+    properties.forEach { (key, value) ->
+        if (key !is String) return@forEach
+        if (value !is String) return@forEach
+        if (!key.startsWith(OrchestrationListenerPortPropertyPrefix)) return@forEach
+        val port = key.removePrefix(OrchestrationListenerPortPropertyPrefix).toIntOrNull() ?: return@forEach
+        val suspend = value.toBooleanStrictOrNull() ?: return@forEach
+
+
+        try {
+            val task = launchTask {
+                logger.debug("Connecting to orchestration listener on port $port, suspend=$suspend")
+                if (!connectClient(port)) {
+                    logger.error("Failed to connect to orchestration listener on port $port")
+                }
+            }
+
+            if (suspend) {
+                task.getBlocking(suspendTimeoutDuration)
+            }
+        } catch (t: Throwable) {
+            logger.error("Failed to connect to orchestration listener on port $port", t)
+        }
+
     }
 }
 
