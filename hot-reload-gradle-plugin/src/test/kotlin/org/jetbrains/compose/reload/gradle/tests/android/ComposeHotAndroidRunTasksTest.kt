@@ -13,8 +13,11 @@ import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.withType
 import org.jetbrains.compose.reload.gradle.android.ComposeHotAndroidRunTask
+import org.jetbrains.compose.reload.orchestration.orchestrationListenerPortProperty
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ComposeHotAndroidRunTasksTest {
     @Test
@@ -142,4 +145,24 @@ class ComposeHotAndroidRunTasksTest {
             project.tasks.withType<ComposeHotAndroidRunTask>().getByName("hotRunAndroid").applicationId.get()
         )
     }
+
+    @Test
+    fun `test - orchestration listeners`() {
+        /* As provided by the IDE (as environment variable, or system property) */
+        val listenerProperty = orchestrationListenerPortProperty(2411)
+        System.setProperty(listenerProperty, "true")
+        try {
+            val project = androidProject(AndroidProjectKind.Kmp)
+            project.evaluate()
+
+            assertEquals(
+                mapOf(listenerProperty to "true"),
+                project.tasks.withType<ComposeHotAndroidRunTask>().getByName("hotRunAndroid")
+                    .orchestrationListeners.get().filterKeys { it == listenerProperty }
+            )
+        } finally {
+            System.clearProperty(listenerProperty)
+        }
+    }
+
 }

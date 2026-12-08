@@ -18,6 +18,8 @@ import org.jetbrains.compose.reload.test.core.InternalHotReloadTestApi
 import java.util.ServiceLoader
 import kotlin.io.path.Path
 import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.fail
 
 class OrchestrationMessageTest {
@@ -109,5 +111,22 @@ class OrchestrationMessageTest {
         }
 
         assertFileContent(Path("src/test/resources/testData/message_classifier.txt"), actualText)
+    }
+
+    @Test
+    fun `test - shutdown request - is applicable`() {
+        /* E.g. the session pid file an Android run task owns (the application runs on a device) */
+        val ownPidFile = Path("build/run/androidComposeHotReload/androidComposeHotReload.pid")
+
+        /* A request without identity is applicable to any receiver */
+        assertTrue(OrchestrationMessage.ShutdownRequest("IDE").isApplicable(ownPidFile))
+
+        /* A request with a pid file is only applicable to the receiver owning that pid file */
+        assertTrue(OrchestrationMessage.ShutdownRequest(pidFile = ownPidFile.toFile()).isApplicable(ownPidFile))
+        assertFalse(OrchestrationMessage.ShutdownRequest(pidFile = Path("other.pid").toFile()).isApplicable(ownPidFile))
+
+        /* A request with a pid is only applicable to the receiver running with that pid */
+        assertTrue(OrchestrationMessage.ShutdownRequest(pid = ProcessHandle.current().pid()).isApplicable(ownPidFile))
+        assertFalse(OrchestrationMessage.ShutdownRequest(pid = ProcessHandle.current().pid() + 1).isApplicable(ownPidFile))
     }
 }
