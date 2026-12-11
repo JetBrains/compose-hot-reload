@@ -16,6 +16,8 @@ import org.jetbrains.compose.reload.core.testFixtures.sanitized
 import org.jetbrains.compose.reload.gradle.ComposeHotReloadPlugin
 import org.jetbrains.compose.reload.gradle.idea.IdeaComposeHotReloadModel
 import org.jetbrains.compose.reload.gradle.kotlinMultiplatformOrNull
+import org.jetbrains.compose.reload.gradle.utils.AndroidProjectKind
+import org.jetbrains.compose.reload.gradle.utils.androidProject
 import org.jetbrains.compose.reload.gradle.utils.evaluate
 import org.jetbrains.compose.reload.gradle.utils.withRepositories
 import org.jetbrains.compose.reload.test.core.InternalHotReloadTestApi
@@ -56,23 +58,38 @@ class ModelBuilderTest {
         checkModel(project, testInfo)
     }
 
+    @Test
+    fun `test - kmp android project - 1`(testInfo: TestInfo) {
+        val project = androidProject(AndroidProjectKind.Kmp)
+        project.withRepositories()
+
+        checkModel(project, testInfo)
+    }
+
+    @Test
+    fun `test - kotlin android project - 1`(testInfo: TestInfo) {
+        val project = androidProject(AndroidProjectKind.KotlinAndroid)
+        project.withRepositories()
+
+        checkModel(project, testInfo)
+    }
+
     /**
      * Released IDE plugins reference `ComposeHotRun` and `ComposeHotDevRun` by name
      * so they must not be renamed or moved to another package.
+     * The same applies to `ComposeHotAndroidRunTask` for IDE plugins supporting Android.
      */
     @Test
     fun `test - task classes are stable`() {
-        val project = ProjectBuilder.builder().build()
+        val project = androidProject(AndroidProjectKind.Kmp)
         project.withRepositories()
-        project.plugins.apply(KotlinMultiplatformPluginWrapper::class.java)
-        project.plugins.apply(ComposeHotReloadPlugin::class.java)
-        project.kotlinMultiplatformOrNull?.jvm()
         project.evaluate()
 
         assertEquals(
             setOf(
                 "hotRunJvm" to "org.jetbrains.compose.reload.gradle.ComposeHotRun",
                 "hotDevJvm" to "org.jetbrains.compose.reload.gradle.ComposeHotDevRun",
+                "hotRunAndroid" to "org.jetbrains.compose.reload.gradle.android.ComposeHotAndroidRunTask",
                 /* The compatibility entries for older IDEs */
                 "hotRunJvm" to "org.jetbrains.compose.reload.ComposeHotRun",
                 "hotDevJvm" to "org.jetbrains.compose.reload.ComposeHotDevRun",

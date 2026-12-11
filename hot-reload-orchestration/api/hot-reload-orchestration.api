@@ -491,6 +491,8 @@ public final class org/jetbrains/compose/reload/orchestration/OrchestrationMessa
 	public final fun getReason ()Ljava/lang/String;
 	public fun hashCode ()I
 	public final fun isApplicable ()Z
+	public final fun isApplicable (Ljava/nio/file/Path;J)Z
+	public static synthetic fun isApplicable$default (Lorg/jetbrains/compose/reload/orchestration/OrchestrationMessage$ShutdownRequest;Ljava/nio/file/Path;JILjava/lang/Object;)Z
 	public fun toString ()Ljava/lang/String;
 }
 
