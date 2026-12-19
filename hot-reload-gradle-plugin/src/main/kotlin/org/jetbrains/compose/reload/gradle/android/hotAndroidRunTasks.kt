@@ -49,6 +49,7 @@ import org.jetbrains.compose.reload.gradle.pidFile
 import org.jetbrains.compose.reload.gradle.projectFuture
 import org.jetbrains.compose.reload.gradle.runBuildDirectory
 import org.jetbrains.compose.reload.gradle.runBuildFile
+import org.jetbrains.compose.reload.gradle.writeObject
 import org.jetbrains.compose.reload.orchestration.OrchestrationLoggerState
 import org.jetbrains.compose.reload.orchestration.OrchestrationMessage.LogMessage
 import org.jetbrains.compose.reload.orchestration.OrchestrationMessage.ShutdownRequest
@@ -152,6 +153,9 @@ private val KotlinJvmAndroidCompilation.hotAndroidRunTask: Future<TaskProvider<C
             compilation.runBuildDirectory("classpath").map { it.file(APK_CLASS_NAMES_FILE) }
         )
         task.apkSearchDir.set(project.layout.buildDirectory.dir("outputs/apk"))
+
+        /* The classes the session starts with: their members cannot be removed by a reload. */
+        task.classpath.from(snapshotTask.map { it.classpath })
     }
 }
 
@@ -236,6 +240,10 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
     /** AGP's APK output root ('build/outputs/apk') of the module this task runs. */
     @get:Internal
     val apkSearchDir: DirectoryProperty = project.objects.directoryProperty()
+
+    /** The classes the reloads replace: the classpath of the snapshot task. */
+    @get:Internal
+    val classpath: ConfigurableFileCollection = project.objects.fileCollection()
 
     /**
      * Enables/Disables the 'auto reload mode'.
@@ -352,6 +360,10 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
             runCatching { collectApkClassNames() }
                 .onFailure { logger.warn("Could not collect the APK's class names: $it") }
 
+            /* The members of the classes the app starts with, for the reloads that remove one. */
+            runCatching { collectLoadedClassMembers() }
+                .onFailure { logger.warn("Could not collect the members of the application's classes: $it") }
+
             if (runCatching { pendingRequestFile.get().asFile.toPath().deleteIfExists() }.getOrDefault(false)) {
                 logger.lifecycle("Compose Hot Reload (Android): cleared the previous session's pending reloads")
             }
@@ -450,6 +462,14 @@ abstract class ComposeHotAndroidRunTask : DefaultTask(), ComposeHotReloadRunTask
             Logger.Level.Warn -> logger.warn(message)
             Logger.Level.Error -> logger.error(message)
         }
+    }
+
+    private fun collectLoadedClassMembers() {
+        val target = apkClassNamesFile.get().asFile.toPath().resolveSibling(LOADED_CLASS_MEMBERS_FILE)
+        /* Never the previous session's: its members would be put back into classes that never had them. */
+        target.deleteIfExists()
+        target.createParentDirectories()
+        target.writeObject(LoadedClassMembers.of(classpath.files))
     }
 
     private fun collectApkClassNames() {
