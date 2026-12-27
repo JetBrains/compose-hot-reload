@@ -18,7 +18,7 @@ kotlin {
     jvm()
 
     sourceSets.jvmMain.dependencies {
-        implementation("org.jetbrains.compose.hot-reload:runtime-api:1.4.0-alpha+235")
+        implementation("org.jetbrains.compose.hot-reload:runtime-api:1.4.0-alpha+236")
         implementation(compose.runtime)
     }
 
