@@ -30,6 +30,7 @@ import org.jetbrains.compose.reload.gradle.future
 import org.jetbrains.compose.reload.gradle.pidFileOrchestrationPort
 import org.jetbrains.compose.reload.gradle.projectFuture
 import org.jetbrains.compose.reload.gradle.readObject
+import org.jetbrains.compose.reload.gradle.writeObject
 import org.jetbrains.compose.reload.orchestration.OrchestrationClient
 import org.jetbrains.compose.reload.orchestration.OrchestrationClientRole.Compiler
 import org.jetbrains.compose.reload.orchestration.OrchestrationMessage.ReloadClassesResult
@@ -198,10 +199,20 @@ abstract class ComposeHotAndroidReloadTask : DefaultTask(), ComposeHotReloadOthe
             "Compose Hot Reload (Android) does not support core library desugaring."
         }
 
+        /*
+         * The members of the classes the application has loaded: a reload cannot remove one, so the
+         * removed ones are put back before dexing. Collected by the run task; absent in tests.
+         */
+        val loadedMembersFile = pendingFile.resolveSibling(LOADED_CLASS_MEMBERS_FILE)
+        val loadedMembers = if (loadedMembersFile.exists()) loadedMembersFile.readObject<LoadedClassMembers>() else null
+
         val payload: Map<String, ByteArray>
+        val shippedClasses: Map<String, ByteArray>
         val extractedClasses = Files.createTempDirectory("chr-reload-classes")
         try {
             val classFiles = locateClassFiles(pending.changedClasses + pending.addedClasses, extractedClasses)
+                .let { located -> restoreRemovedMembers(located, loadedMembers, extractedClasses) }
+            shippedClasses = classFiles.mapValues { (_, file) -> Files.readAllBytes(file) }
             payload = AndroidClassDexer.dex(
                 r8Jar = Path.of(
                     r8Jar.orNull
@@ -245,6 +256,10 @@ abstract class ComposeHotAndroidReloadTask : DefaultTask(), ComposeHotReloadOthe
                     logger.lifecycle("RELOAD OK")
                     /* Ship-once: clear pending only on success so a failed reload can be retried. */
                     pendingFile.deleteIfExists()
+                    if (loadedMembers != null) {
+                        shippedClasses.forEach(loadedMembers::record)
+                        loadedMembersFile.writeObject(loadedMembers)
+                    }
                     if (newClasses.isNotEmpty()) {
                         apkClassNamesFile.appendText(
                             newClasses.sorted().joinToString("\n", prefix = "\n", postfix = "\n")
@@ -290,6 +305,30 @@ abstract class ComposeHotAndroidReloadTask : DefaultTask(), ComposeHotReloadOthe
             "Cannot hot reload ${unexpected.sorted()}: not present in the APK installed by the session. " +
                 "Please report a bug report: https://youtrack.jetbrains.com/newIssue?project=CMP.",
         )
+    }
+
+    /**
+     * [classFiles] where a class that lost a member of its loaded version is replaced with a copy
+     * in [restoredClasses] that has the member back (see [AndroidRemovedMembers]).
+     */
+    private fun restoreRemovedMembers(
+        classFiles: Map<String, Path>,
+        loadedMembers: LoadedClassMembers?,
+        restoredClasses: Path,
+    ): Map<String, Path> {
+        if (loadedMembers == null) return classFiles
+        return classFiles.mapValues { (className, file) ->
+            val members = loadedMembers.membersByClassName[className] ?: return@mapValues file
+            val classBytes = Files.readAllBytes(file)
+            val restored = AndroidRemovedMembers.restore(classBytes, members)
+            if (restored === classBytes) return@mapValues file
+
+            logger.info("Hot reload (Android): put the removed members of '$className' back")
+            /* Its own directory: a class extracted from a jar is at the same relative path. */
+            restoredClasses.resolve("restored").resolve(className.replace('.', '/') + ".class")
+                .createParentDirectories()
+                .also { target -> Files.write(target, restored) }
+        }
     }
 
     /**
